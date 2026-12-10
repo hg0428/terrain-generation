@@ -1,0 +1,270 @@
+# Chemical elements known to the engine.
+#
+# standard_atomic_weight: dimensionless relative atomic mass (Ar), abridged
+# (5 significant figures where available) from the IUPAC/CIAAW table
+# "Standard atomic weights of the elements 2021" (Prohaska et al., Pure Appl.
+# Chem. 94(5), 2022). For elements whose standard atomic weight is an interval
+# (H, Li, B, C, N, O, Mg, Si, S, Cl, Ar, ...) the abridged/conventional value is
+# used. Molar mass in kg/mol = Ar × 1e-3.
+#
+# Add elements here (or in an overlay file) as new minerals need them.
+
+schema_version = 1
+
+[[element]]
+symbol = "H"
+name = "Hydrogen"
+atomic_number = 1
+standard_atomic_weight = 1.0080
+
+[[element]]
+symbol = "He"
+name = "Helium"
+atomic_number = 2
+standard_atomic_weight = 4.0026
+
+[[element]]
+symbol = "Li"
+name = "Lithium"
+atomic_number = 3
+standard_atomic_weight = 6.94
+
+[[element]]
+symbol = "Be"
+name = "Beryllium"
+atomic_number = 4
+standard_atomic_weight = 9.0122
+
+[[element]]
+symbol = "B"
+name = "Boron"
+atomic_number = 5
+standard_atomic_weight = 10.81
+
+[[element]]
+symbol = "C"
+name = "Carbon"
+atomic_number = 6
+standard_atomic_weight = 12.011
+
+[[element]]
+symbol = "N"
+name = "Nitrogen"
+atomic_number = 7
+standard_atomic_weight = 14.007
+
+[[element]]
+symbol = "O"
+name = "Oxygen"
+atomic_number = 8
+standard_atomic_weight = 15.999
+
+[[element]]
+symbol = "F"
+name = "Fluorine"
+atomic_number = 9
+standard_atomic_weight = 18.998
+
+[[element]]
+symbol = "Ne"
+name = "Neon"
+atomic_number = 10
+standard_atomic_weight = 20.180
+
+[[element]]
+symbol = "Na"
+name = "Sodium"
+atomic_number = 11
+standard_atomic_weight = 22.990
+
+[[element]]
+symbol = "Mg"
+name = "Magnesium"
+atomic_number = 12
+standard_atomic_weight = 24.305
+
+[[element]]
+symbol = "Al"
+name = "Aluminium"
+atomic_number = 13
+standard_atomic_weight = 26.982
+
+[[element]]
+symbol = "Si"
+name = "Silicon"
+atomic_number = 14
+standard_atomic_weight = 28.085
+
+[[element]]
+symbol = "P"
+name = "Phosphorus"
+atomic_number = 15
+standard_atomic_weight = 30.974
+
+[[element]]
+symbol = "S"
+name = "Sulfur"
+atomic_number = 16
+standard_atomic_weight = 32.06
+
+[[element]]
+symbol = "Cl"
+name = "Chlorine"
+atomic_number = 17
+standard_atomic_weight = 35.45
+
+[[element]]
+symbol = "Ar"
+name = "Argon"
+atomic_number = 18
+standard_atomic_weight = 39.95
+
+[[element]]
+symbol = "K"
+name = "Potassium"
+atomic_number = 19
+standard_atomic_weight = 39.098
+
+[[element]]
+symbol = "Ca"
+name = "Calcium"
+atomic_number = 20
+standard_atomic_weight = 40.078
+
+[[element]]
+symbol = "Ti"
+name = "Titanium"
+atomic_number = 22
+standard_atomic_weight = 47.867
+
+[[element]]
+symbol = "V"
+name = "Vanadium"
+atomic_number = 23
+standard_atomic_weight = 50.942
+
+[[element]]
+symbol = "Cr"
+name = "Chromium"
+atomic_number = 24
+standard_atomic_weight = 51.996
+
+[[element]]
+symbol = "Mn"
+name = "Manganese"
+atomic_number = 25
+standard_atomic_weight = 54.938
+
+[[element]]
+symbol = "Fe"
+name = "Iron"
+atomic_number = 26
+standard_atomic_weight = 55.845
+
+[[element]]
+symbol = "Co"
+name = "Cobalt"
+atomic_number = 27
+standard_atomic_weight = 58.933
+
+[[element]]
+symbol = "Ni"
+name = "Nickel"
+atomic_number = 28
+standard_atomic_weight = 58.693
+
+[[element]]
+symbol = "Cu"
+name = "Copper"
+atomic_number = 29
+standard_atomic_weight = 63.546
+
+[[element]]
+symbol = "Zn"
+name = "Zinc"
+atomic_number = 30
+standard_atomic_weight = 65.38
+
+[[element]]
+symbol = "Sr"
+name = "Strontium"
+atomic_number = 38
+standard_atomic_weight = 87.62
+
+[[element]]
+symbol = "Zr"
+name = "Zirconium"
+atomic_number = 40
+standard_atomic_weight = 91.224
+
+[[element]]
+symbol = "Mo"
+name = "Molybdenum"
+atomic_number = 42
+standard_atomic_weight = 95.95
+
+[[element]]
+symbol = "Ag"
+name = "Silver"
+atomic_number = 47
+standard_atomic_weight = 107.87
+
+[[element]]
+symbol = "Sn"
+name = "Tin"
+atomic_number = 50
+standard_atomic_weight = 118.71
+
+[[element]]
+symbol = "Ba"
+name = "Barium"
+atomic_number = 56
+standard_atomic_weight = 137.33
+
+[[element]]
+symbol = "Ce"
+name = "Cerium"
+atomic_number = 58
+standard_atomic_weight = 140.12
+
+[[element]]
+symbol = "Nd"
+name = "Neodymium"
+atomic_number = 60
+standard_atomic_weight = 144.24
+
+[[element]]
+symbol = "W"
+name = "Tungsten"
+atomic_number = 74
+standard_atomic_weight = 183.84
+
+[[element]]
+symbol = "Pt"
+name = "Platinum"
+atomic_number = 78
+standard_atomic_weight = 195.08
+
+[[element]]
+symbol = "Au"
+name = "Gold"
+atomic_number = 79
+standard_atomic_weight = 196.97
+
+[[element]]
+symbol = "Pb"
+name = "Lead"
+atomic_number = 82
+standard_atomic_weight = 207.2
+
+[[element]]
+symbol = "Th"
+name = "Thorium"
+atomic_number = 90
+standard_atomic_weight = 232.04
+
+[[element]]
+symbol = "U"
+name = "Uranium"
+atomic_number = 92
+standard_atomic_weight = 238.03

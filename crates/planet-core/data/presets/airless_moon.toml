@@ -1,0 +1,21 @@
+# Moon-like airless body. Values are the Moon's (mean radius, mass, sidereal
+# rotation, obliquity to the ecliptic). Its orbit around a host planet is not
+# modelled: the heliocentric orbit and flux are Earth's.
+name = "Airless moon"
+seed = 1
+
+[body]
+radius_m = 1.7374e6
+mass_kg = 7.342e22
+rotation_period_s = 2360591.5
+axial_tilt_deg = 1.54
+
+[orbit]
+orbital_period_s = 3.15581498e7
+eccentricity = 0.0167
+
+[star]
+stellar_flux_w_m2 = 1361.0
+
+[grid]
+target_spacing_m = 25000.0

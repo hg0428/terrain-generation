@@ -1,0 +1,20 @@
+# Small fictional rocky planet for fast development and tests
+# (1000 km radius, bulk density 3000 kg/m³).
+name = "Small test planet"
+seed = 1
+
+[body]
+radius_m = 1.0e6
+mass_kg = 1.2566e22
+rotation_period_s = 86400.0
+axial_tilt_deg = 15.0
+
+[orbit]
+orbital_period_s = 3.15e7
+eccentricity = 0.02
+
+[star]
+stellar_flux_w_m2 = 1000.0
+
+[grid]
+level = 6

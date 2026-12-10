@@ -1,0 +1,9 @@
+/target
+/.venv
+/worlds
+/out
+*.pyc
+__pycache__/
+*.so
+.DS_Store
+.pytest_cache/

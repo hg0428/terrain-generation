@@ -1,0 +1,47 @@
+name = "Earth-like"
+seed = 1
+
+[body]
+radius_m = 6371000.0
+mass_kg = 5972200000000000000000000.0
+rotation_period_s = 86164.0905
+axial_tilt_deg = 23.44
+
+[orbit]
+orbital_period_s = 31558149.8
+eccentricity = 0.0167
+
+[star]
+stellar_flux_w_m2 = 1361.0
+
+[grid]
+target_spacing_m = 50000.0
+
+[materials]
+
+[[stage]]
+id = "terrain_noise"
+process = "core.test_noise"
+
+[stage.params]
+amplitude_m = 8000.0
+offset_m = -400.0
+output = "elevation_raw"
+
+[[stage]]
+id = "smoothing"
+process = "core.diffusion"
+
+[stage.params]
+diffusivity_m2_s = 1.0
+input = "elevation_raw"
+output = "elevation"
+smoothing_length_m = 30000.0
+unit = "m"
+
+[[stage]]
+id = "lithology"
+process = "core.test_lithology"
+
+[stage.params]
+elevation = "elevation"

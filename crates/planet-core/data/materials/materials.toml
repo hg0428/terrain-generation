@@ -1,0 +1,106 @@
+# Materials: rocks, sediments, soils and ices, defined as mineral mixtures plus texture.
+#
+# IMPORTANT: compositions here are representative and simplified, and given as
+# MASS fractions summing to 1. Published modal mineralogy is usually in VOLUME
+# percent, and real rocks vary widely. These definitions are a starting palette
+# for placeholder processes and tests. Later milestones compute composition from
+# simulated processes instead of picking from this list.
+#
+# Fields:
+#   id         stable identifier
+#   name       display name
+#   class      igneous_plutonic | igneous_volcanic | sedimentary | metamorphic |
+#              unconsolidated | ice
+#   porosity   representative bulk porosity (0–1)
+#   minerals   table of mineral id -> mass fraction (must sum to 1)
+#   notes      optional
+
+schema_version = 1
+
+[[material]]
+id = "granite"
+name = "Granite"
+class = "igneous_plutonic"
+porosity = 0.01
+minerals = { quartz = 0.30, orthoclase = 0.30, albite = 0.28, muscovite = 0.05, phlogopite = 0.05, magnetite = 0.02 }
+
+[[material]]
+id = "andesite"
+name = "Andesite"
+class = "igneous_volcanic"
+porosity = 0.05
+minerals = { albite = 0.35, anorthite = 0.20, enstatite = 0.15, diopside = 0.10, quartz = 0.08, orthoclase = 0.07, magnetite = 0.05 }
+
+[[material]]
+id = "basalt"
+name = "Basalt"
+class = "igneous_volcanic"
+porosity = 0.05
+minerals = { anorthite = 0.30, albite = 0.15, diopside = 0.25, enstatite = 0.15, forsterite = 0.07, fayalite = 0.03, magnetite = 0.03, ilmenite = 0.02 }
+
+[[material]]
+id = "peridotite"
+name = "Peridotite"
+class = "igneous_plutonic"
+porosity = 0.01
+minerals = { forsterite = 0.62, fayalite = 0.08, enstatite = 0.20, diopside = 0.08, chromite = 0.02 }
+notes = "Upper-mantle rock; exposed only where tectonics brings mantle to the surface."
+
+[[material]]
+id = "sandstone"
+name = "Sandstone (quartz-rich)"
+class = "sedimentary"
+porosity = 0.15
+minerals = { quartz = 0.85, orthoclase = 0.08, kaolinite = 0.05, hematite = 0.02 }
+
+[[material]]
+id = "shale"
+name = "Shale"
+class = "sedimentary"
+porosity = 0.10
+minerals = { kaolinite = 0.55, quartz = 0.25, muscovite = 0.12, calcite = 0.05, pyrite = 0.03 }
+notes = "Muscovite stands in for illite until more clay minerals are added."
+
+[[material]]
+id = "limestone"
+name = "Limestone"
+class = "sedimentary"
+porosity = 0.10
+minerals = { calcite = 0.95, quartz = 0.03, dolomite = 0.02 }
+
+[[material]]
+id = "dolostone"
+name = "Dolostone"
+class = "sedimentary"
+porosity = 0.08
+minerals = { dolomite = 0.90, calcite = 0.08, quartz = 0.02 }
+
+[[material]]
+id = "rock_salt"
+name = "Rock salt (evaporite)"
+class = "sedimentary"
+porosity = 0.01
+minerals = { halite = 0.92, anhydrite = 0.05, gypsum = 0.03 }
+
+[[material]]
+id = "laterite"
+name = "Laterite"
+class = "unconsolidated"
+porosity = 0.35
+minerals = { goethite = 0.35, gibbsite = 0.25, hematite = 0.20, kaolinite = 0.15, quartz = 0.05 }
+notes = "Residual soil from intense tropical weathering."
+
+[[material]]
+id = "basaltic_regolith"
+name = "Basaltic regolith"
+class = "unconsolidated"
+porosity = 0.45
+minerals = { anorthite = 0.35, diopside = 0.25, enstatite = 0.15, ilmenite = 0.08, forsterite = 0.07, fayalite = 0.05, albite = 0.03, native_iron = 0.02 }
+notes = "Impact-gardened surface layer of an airless basaltic body."
+
+[[material]]
+id = "water_ice"
+name = "Water ice"
+class = "ice"
+porosity = 0.0
+minerals = { water_ice = 1.0 }

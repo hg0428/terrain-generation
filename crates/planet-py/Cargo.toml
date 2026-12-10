@@ -1,0 +1,23 @@
+[package]
+name = "planet-py"
+description = "Python bindings (module `planetsim`) of the planetary simulation engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "_core"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+planet-core.workspace = true
+pyo3.workspace = true
+numpy.workspace = true
+rayon.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+
+[build-dependencies]
+pyo3-build-config = "0.30"

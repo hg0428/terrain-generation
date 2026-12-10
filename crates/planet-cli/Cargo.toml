@@ -1,0 +1,18 @@
+[package]
+name = "planet-cli"
+description = "Command-line interface of the planetary simulation engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "planet"
+path = "src/main.rs"
+
+[dependencies]
+planet-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+rayon.workspace = true
+serde_json.workspace = true

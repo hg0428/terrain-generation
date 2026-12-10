@@ -1,0 +1,330 @@
+# Minerals known to the engine (starter set).
+#
+# Each mineral is a single chemical phase with an ideal end-member formula.
+# Real minerals are often solid solutions (e.g. olivine = forsterite–fayalite);
+# the engine represents those as mixtures of end-members in composition fields,
+# so formulas here must not use site-mixing notation such as (Mg,Fe)2SiO4.
+#
+# Physical properties are representative values for the pure end-member at
+# ambient conditions, compiled from standard mineralogical references (e.g. the
+# Handbook of Mineralogy, Anthony et al.; Deer, Howie & Zussman). Natural
+# samples vary. Treat them as good defaults, not as measurements, and verify
+# before relying on them for scientific work.
+#
+# Fields:
+#   id             stable identifier (snake_case), used in composition fields
+#   name           display name
+#   formula        ideal formula; supports (), [], and hydrates via '·' or '*'
+#   class          native_element | sulfide | oxide | hydroxide | halide |
+#                  carbonate | sulfate | phosphate | silicate | ice
+#   density_kg_m3  representative density
+#   mohs_hardness  [min, max]; omit when not meaningful (e.g. ices, whose
+#                  hardness depends strongly on temperature)
+#   notes          optional free text
+#
+# Unknown values are omitted, never guessed.
+
+schema_version = 1
+
+# --- Silicates -------------------------------------------------------------
+
+[[mineral]]
+id = "quartz"
+name = "Quartz"
+formula = "SiO2"
+class = "silicate"
+density_kg_m3 = 2650
+mohs_hardness = [7.0, 7.0]
+
+[[mineral]]
+id = "orthoclase"
+name = "Orthoclase (K-feldspar)"
+formula = "KAlSi3O8"
+class = "silicate"
+density_kg_m3 = 2560
+mohs_hardness = [6.0, 6.0]
+
+[[mineral]]
+id = "albite"
+name = "Albite (Na-plagioclase)"
+formula = "NaAlSi3O8"
+class = "silicate"
+density_kg_m3 = 2620
+mohs_hardness = [6.0, 6.5]
+
+[[mineral]]
+id = "anorthite"
+name = "Anorthite (Ca-plagioclase)"
+formula = "CaAl2Si2O8"
+class = "silicate"
+density_kg_m3 = 2730
+mohs_hardness = [6.0, 6.5]
+
+[[mineral]]
+id = "forsterite"
+name = "Forsterite (Mg-olivine)"
+formula = "Mg2SiO4"
+class = "silicate"
+density_kg_m3 = 3270
+mohs_hardness = [6.5, 7.0]
+
+[[mineral]]
+id = "fayalite"
+name = "Fayalite (Fe-olivine)"
+formula = "Fe2SiO4"
+class = "silicate"
+density_kg_m3 = 4390
+mohs_hardness = [6.5, 6.5]
+
+[[mineral]]
+id = "enstatite"
+name = "Enstatite (Mg-orthopyroxene)"
+formula = "MgSiO3"
+class = "silicate"
+density_kg_m3 = 3200
+mohs_hardness = [5.0, 6.0]
+
+[[mineral]]
+id = "diopside"
+name = "Diopside (clinopyroxene)"
+formula = "CaMgSi2O6"
+class = "silicate"
+density_kg_m3 = 3400
+mohs_hardness = [5.5, 6.5]
+
+[[mineral]]
+id = "muscovite"
+name = "Muscovite (white mica)"
+formula = "KAl2(AlSi3O10)(OH)2"
+class = "silicate"
+density_kg_m3 = 2820
+mohs_hardness = [2.0, 2.5]
+
+[[mineral]]
+id = "phlogopite"
+name = "Phlogopite (Mg-mica, biotite end-member)"
+formula = "KMg3(AlSi3O10)(OH)2"
+class = "silicate"
+density_kg_m3 = 2800
+mohs_hardness = [2.0, 2.5]
+
+[[mineral]]
+id = "kaolinite"
+name = "Kaolinite (clay)"
+formula = "Al2Si2O5(OH)4"
+class = "silicate"
+density_kg_m3 = 2630
+mohs_hardness = [2.0, 2.5]
+notes = "Stand-in for the clay mineral group until more clays are added."
+
+# --- Carbonates, sulfates, halides, phosphates -----------------------------
+
+[[mineral]]
+id = "calcite"
+name = "Calcite"
+formula = "CaCO3"
+class = "carbonate"
+density_kg_m3 = 2710
+mohs_hardness = [3.0, 3.0]
+
+[[mineral]]
+id = "dolomite"
+name = "Dolomite"
+formula = "CaMg(CO3)2"
+class = "carbonate"
+density_kg_m3 = 2850
+mohs_hardness = [3.5, 4.0]
+
+[[mineral]]
+id = "siderite"
+name = "Siderite"
+formula = "FeCO3"
+class = "carbonate"
+density_kg_m3 = 3960
+mohs_hardness = [3.75, 4.25]
+
+[[mineral]]
+id = "halite"
+name = "Halite (rock salt)"
+formula = "NaCl"
+class = "halide"
+density_kg_m3 = 2170
+mohs_hardness = [2.0, 2.5]
+
+[[mineral]]
+id = "gypsum"
+name = "Gypsum"
+formula = "CaSO4·2H2O"
+class = "sulfate"
+density_kg_m3 = 2320
+mohs_hardness = [2.0, 2.0]
+
+[[mineral]]
+id = "anhydrite"
+name = "Anhydrite"
+formula = "CaSO4"
+class = "sulfate"
+density_kg_m3 = 2970
+mohs_hardness = [3.5, 3.5]
+
+[[mineral]]
+id = "fluorapatite"
+name = "Fluorapatite"
+formula = "Ca5(PO4)3F"
+class = "phosphate"
+density_kg_m3 = 3190
+mohs_hardness = [5.0, 5.0]
+
+# --- Oxides and hydroxides -------------------------------------------------
+
+[[mineral]]
+id = "hematite"
+name = "Hematite"
+formula = "Fe2O3"
+class = "oxide"
+density_kg_m3 = 5260
+mohs_hardness = [5.5, 6.5]
+
+[[mineral]]
+id = "magnetite"
+name = "Magnetite"
+formula = "Fe3O4"
+class = "oxide"
+density_kg_m3 = 5180
+mohs_hardness = [5.5, 6.5]
+
+[[mineral]]
+id = "ilmenite"
+name = "Ilmenite"
+formula = "FeTiO3"
+class = "oxide"
+density_kg_m3 = 4720
+mohs_hardness = [5.0, 6.0]
+
+[[mineral]]
+id = "chromite"
+name = "Chromite"
+formula = "FeCr2O4"
+class = "oxide"
+density_kg_m3 = 4790
+mohs_hardness = [5.5, 5.5]
+
+[[mineral]]
+id = "corundum"
+name = "Corundum"
+formula = "Al2O3"
+class = "oxide"
+density_kg_m3 = 4020
+mohs_hardness = [9.0, 9.0]
+
+[[mineral]]
+id = "goethite"
+name = "Goethite"
+formula = "FeO(OH)"
+class = "hydroxide"
+density_kg_m3 = 4270
+mohs_hardness = [5.0, 5.5]
+
+[[mineral]]
+id = "gibbsite"
+name = "Gibbsite"
+formula = "Al(OH)3"
+class = "hydroxide"
+density_kg_m3 = 2400
+mohs_hardness = [2.5, 3.0]
+
+# --- Sulfides (common ore minerals) ----------------------------------------
+
+[[mineral]]
+id = "pyrite"
+name = "Pyrite"
+formula = "FeS2"
+class = "sulfide"
+density_kg_m3 = 5010
+mohs_hardness = [6.0, 6.5]
+
+[[mineral]]
+id = "chalcopyrite"
+name = "Chalcopyrite"
+formula = "CuFeS2"
+class = "sulfide"
+density_kg_m3 = 4190
+mohs_hardness = [3.5, 4.0]
+
+[[mineral]]
+id = "galena"
+name = "Galena"
+formula = "PbS"
+class = "sulfide"
+density_kg_m3 = 7600
+mohs_hardness = [2.5, 2.75]
+
+[[mineral]]
+id = "sphalerite"
+name = "Sphalerite"
+formula = "ZnS"
+class = "sulfide"
+density_kg_m3 = 4050
+mohs_hardness = [3.5, 4.0]
+
+# --- Native elements -------------------------------------------------------
+
+[[mineral]]
+id = "native_gold"
+name = "Native gold"
+formula = "Au"
+class = "native_element"
+density_kg_m3 = 19300
+mohs_hardness = [2.5, 3.0]
+notes = "Pure gold; natural gold usually contains silver."
+
+[[mineral]]
+id = "native_copper"
+name = "Native copper"
+formula = "Cu"
+class = "native_element"
+density_kg_m3 = 8940
+mohs_hardness = [2.5, 3.0]
+
+[[mineral]]
+id = "native_iron"
+name = "Native iron"
+formula = "Fe"
+class = "native_element"
+density_kg_m3 = 7870
+mohs_hardness = [4.0, 5.0]
+notes = "Pure iron; meteoritic Fe-Ni metal (kamacite) also contains nickel."
+
+[[mineral]]
+id = "graphite"
+name = "Graphite"
+formula = "C"
+class = "native_element"
+density_kg_m3 = 2160
+mohs_hardness = [1.0, 2.0]
+
+[[mineral]]
+id = "diamond"
+name = "Diamond"
+formula = "C"
+class = "native_element"
+density_kg_m3 = 3520
+mohs_hardness = [10.0, 10.0]
+
+# --- Ices ------------------------------------------------------------------
+
+[[mineral]]
+id = "water_ice"
+name = "Water ice (Ih)"
+formula = "H2O"
+class = "ice"
+density_kg_m3 = 917
+notes = "Density of ice Ih near 0 °C. Hardness rises strongly as temperature falls, so none is given."
+
+[[mineral]]
+id = "carbon_dioxide_ice"
+name = "Carbon dioxide ice"
+formula = "CO2"
+class = "ice"
+density_kg_m3 = 1560
+notes = "Approximate density of solid CO2 near its sublimation point at 1 atm."

@@ -1,0 +1,20 @@
+# Earth-like planet. Values are Earth's (mean radius, mass, sidereal day,
+# obliquity, sidereal year, orbital eccentricity, solar constant).
+name = "Earth-like"
+seed = 1
+
+[body]
+radius_m = 6.371e6
+mass_kg = 5.9722e24
+rotation_period_s = 86164.0905
+axial_tilt_deg = 23.44
+
+[orbit]
+orbital_period_s = 3.15581498e7
+eccentricity = 0.0167
+
+[star]
+stellar_flux_w_m2 = 1361.0
+
+[grid]
+target_spacing_m = 50000.0
