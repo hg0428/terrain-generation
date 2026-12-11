@@ -84,6 +84,7 @@
 
 pub mod crater;
 pub mod dike;
+pub mod lateral;
 pub mod lava;
 pub mod population;
 pub mod relax;
@@ -100,9 +101,9 @@ use crate::rng::{SplitMix64, derive_seed};
 use crate::units::Unit;
 use crater::{
     BasinParams, EXCAVATION_DEPTH_RATIO, LUNAR_GRAVITY, MorphologyKind, PIKE_TRANSITION_KM,
-    RayField, carve, crater_shape, local_mixing_ratio, pike_lunar, transient_diameter,
+    RayField, carve, crater_shape, pike_lunar, transient_diameter,
 };
-use population::{Crater, GYR, NPF_MIN_KM, PopulationSpec, n1, npf_relative};
+use population::{Crater, GYR, PopulationSpec, inverse_n1, n1};
 use relax::{InflowParams, RelaxationParams};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -196,30 +197,57 @@ pub struct EjectaParams {
     /// `ray_min_renewal`; this cap only bounds the cost.
     #[serde(default = "d_ray_extent")]
     pub ray_extent: f64,
-    /// Angle subtended by an ejecta clump (rad). Default 0.058: the mean of
-    /// 0.051 ± 0.009 and 0.065 ± 0.007 for two targets in Kadono et al.
-    /// (2019, arXiv:1912.08994), independent of impact speed (2–6 km/s),
-    /// grain size and shape.
-    #[serde(default = "d_clump_angle")]
-    pub ray_clump_angle_rad: f64,
-    /// Correlation length of the clumps in ln(range), as a multiple of the
-    /// clump angle. Default 2: Kadono et al. find θc of the order of the
-    /// ratio of fluctuation to radial velocity, and range ∝ v², so a clump
-    /// spreads over ~2θc in ln(range).
-    #[serde(default = "d_clump_range")]
-    pub ray_clump_range_ratio: f64,
-    /// Lognormal contrast σ of the clumps (standard deviation of ln C).
-    /// Default 1: an assumption, an order-one contrast; no source gives it.
-    /// 0 gives an even blanket with no rays.
+    /// Expected number of prominent rays per crater (up-crossings of the
+    /// median concentration around the crater; [`crater::RayScale`]). The
+    /// rays are seeded by the topography of the impact site (Sabuwala et
+    /// al. 2018: N ∝ impactor diameter / wavelength of the ground's
+    /// undulation), which this engine does not resolve at impactor scale.
+    /// Default 10: observed, not derived: lunar craters 10 m–84 km across
+    /// have 6–20 rays, mean 10.7 (Elliott et al. 2018, Table 2), and Huang
+    /// et al. (2017) use 6–14 from the same mapping.
+    #[serde(default = "d_ray_count")]
+    pub ray_count: f64,
+    /// Lognormal contrast σ of the prominent rays (standard deviation of
+    /// ln C). Default 1: an assumption, an order-one contrast; no source
+    /// gives it. 0 removes them.
     #[serde(default = "d_ray_contrast")]
     pub ray_contrast: f64,
-    /// Random Fourier modes in each crater's clump field.
+    /// Spacing of the clumps the ejecta curtain breaks into (rad). Default
+    /// 0.058: the mean of 0.051 ± 0.009 and 0.065 ± 0.007 for two targets in
+    /// Kadono et al. (2019, arXiv:1912.08994), independent of impact speed
+    /// (2–6 km/s), grain size and shape.
+    #[serde(default = "d_clump_angle")]
+    pub ray_clump_angle_rad: f64,
+    /// Extent of the clumps in ln(range), as a multiple of their spacing.
+    /// Default 2: Kadono et al. find θc of the order of the ratio of
+    /// fluctuation to radial velocity, and range ∝ v², so a clump spreads
+    /// over ~2θc in ln(range).
+    #[serde(default = "d_clump_range")]
+    pub ray_clump_range_ratio: f64,
+    /// Lognormal contrast σ of the clumps. Default 0.5: an assumption; no
+    /// source gives it. 0 removes them.
+    #[serde(default = "d_clump_contrast")]
+    pub ray_clump_contrast: f64,
+    /// Random Fourier modes per scale (rays, clumps) in each crater's field.
     #[serde(default = "d_ray_modes")]
     pub ray_modes: u32,
-    /// Distal ejecta is followed out to where even a strong clump would
-    /// renew less than this fraction of a cell.
+    /// Distal ejecta is followed out to where even the strongest clump
+    /// renews or replaces less than this fraction of a cell. A cost cutoff:
+    /// at the default 0.05, optical maturity changes by at most ~0.01
+    /// (fresh 0.31, mature 0.12) where distal ejecta is dropped.
     #[serde(default = "d_ray_min_renewal")]
     pub ray_min_renewal: f64,
+    /// Depth/diameter of secondary craters, for their renewal of the
+    /// surface ([`crater::renewal_depth_m`]). Default 0.11: Pike & Wilhelms
+    /// (1978) for simple secondaries 0.2–40 km across, as cited by Singer et
+    /// al. (2020), who also cite 0.07–0.14 for Tycho secondaries.
+    #[serde(default = "d_secondary_depth")]
+    pub secondary_depth_ratio: f64,
+    /// Largest secondary crater vs primary diameter D and range R (both
+    /// km): d = C·D^m·R^(n·ln D) km, as [C, m, n]. Default Singer et al.
+    /// (2020) Table 3: [0.022, 1.96, −0.14], a lunar fit good to about ±50 %.
+    #[serde(default = "d_secondary_fit")]
+    pub secondary_size_fit: [f64; 3],
     /// Local mixing ratio μ = coefficient · (range / range_unit_m)^exponent.
     #[serde(default = "d_mix_coef")]
     pub mixing_coefficient: f64,
@@ -465,6 +493,36 @@ impl Default for VolcanismParams {
     }
 }
 
+/// Sideways transport of the surface layer by craters smaller than the grid
+/// ([`lateral`]).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LateralMixingParams {
+    /// Off: compositions move only with resolved craters.
+    #[serde(default = "d_true")]
+    pub enabled: bool,
+    /// Mixing is applied in epochs: boundaries at this many per decade of
+    /// the cumulative crater density N(≥1 km), plus one before every
+    /// eruption so that lava receives only the mixing after it. Within an
+    /// epoch the mixing is exact for the linear model; the count only sets
+    /// how finely it interleaves with resolved craters.
+    #[serde(default = "d_epochs_per_decade")]
+    pub epochs_per_decade: f64,
+}
+
+impl Default for LateralMixingParams {
+    fn default() -> Self {
+        serde_json::from_value(serde_json::json!({})).expect("defaults")
+    }
+}
+
+fn d_true() -> bool {
+    true
+}
+fn d_epochs_per_decade() -> f64 {
+    3.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Params {
@@ -488,6 +546,8 @@ pub struct Params {
     /// Depth of the surface layer the composition field describes (m).
     #[serde(default = "d_layer")]
     pub surface_layer_m: f64,
+    #[serde(default)]
+    pub lateral_mixing: LateralMixingParams,
     /// Material excavated from below the crust.
     #[serde(default = "d_mantle")]
     pub mantle_material: String,
@@ -539,11 +599,23 @@ fn d_clump_range() -> f64 {
 fn d_ray_contrast() -> f64 {
     1.0
 }
+fn d_ray_count() -> f64 {
+    10.0
+}
+fn d_clump_contrast() -> f64 {
+    0.5
+}
 fn d_ray_modes() -> u32 {
     48
 }
 fn d_ray_min_renewal() -> f64 {
-    0.01
+    0.05
+}
+fn d_secondary_depth() -> f64 {
+    0.11
+}
+fn d_secondary_fit() -> [f64; 3] {
+    [0.022, 1.96, -0.14]
 }
 fn d_mix_coef() -> f64 {
     0.0183
@@ -676,10 +748,17 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
         ("ejecta.extent − 1", e.extent - 1.0),
         ("ejecta.continuous_radii − 1", e.continuous_radii - 1.0),
         ("ejecta.ray_clump_angle_rad", e.ray_clump_angle_rad),
+        ("ejecta.ray_count", e.ray_count),
         ("ejecta.ray_clump_range_ratio", e.ray_clump_range_ratio),
         ("ejecta.mixing_range_unit_m", e.mixing_range_unit_m),
+        ("ejecta.secondary_depth_ratio", e.secondary_depth_ratio),
+        ("ejecta.secondary_size_fit[0]", e.secondary_size_fit[0]),
         ("ejecta.reset_thickness_m", e.reset_thickness_m),
         ("surface_layer_m", p.surface_layer_m),
+        (
+            "lateral_mixing.epochs_per_decade",
+            p.lateral_mixing.epochs_per_decade,
+        ),
         (
             "volcanism.start_age_s − end_age_s",
             v.start_age_s - v.end_age_s,
@@ -697,6 +776,7 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
         ("ejecta.mixing_coefficient", e.mixing_coefficient),
         ("ejecta.mixing_exponent", e.mixing_exponent),
         ("ejecta.ray_contrast", e.ray_contrast),
+        ("ejecta.ray_clump_contrast", e.ray_clump_contrast),
         ("volcanism.volume_gel_m", v.volume_gel_m),
         ("volcanism.end_age_s", v.end_age_s),
     ] {
@@ -1019,6 +1099,11 @@ enum Event {
         age_s: f64,
         volume_m3: f64,
     },
+    /// Sub-grid lateral mixing over the epoch from `from_s` to `age_s`.
+    Mixing {
+        age_s: f64,
+        from_s: f64,
+    },
 }
 
 impl Event {
@@ -1026,6 +1111,7 @@ impl Event {
         match self {
             Event::Impact(c) => c.age_s,
             Event::Eruption { age_s, .. } => *age_s,
+            Event::Mixing { age_s, .. } => *age_s,
         }
     }
 }
@@ -1357,6 +1443,85 @@ impl Process for SurfaceHistory {
                 }
             }
         }
+        // Sub-grid lateral mixing ([`lateral`]): the craters below `d_min`,
+        // shared with `unresolved_ejecta_thickness`.
+        let s = (LUNAR_GRAVITY / ctx.planet.surface_gravity_m_s2()).clamp(1e-3, 1e3);
+        let small = lateral::small_crater_bins(d_min / 1000.0, s, ep.bulking, 400);
+        let lm = &p.lateral_mixing;
+        let mix_spacing = r * (4.0 * crate::math::PI / n as f64).sqrt();
+        let lateral_mixing = if lm.enabled && cp.flux_scale > 0.0 && t_gen > 0.0 {
+            let ln_unit = det::ln(ep.mixing_range_unit_m);
+            let kernel = lateral::JumpKernel::new(
+                &small,
+                &lateral::KernelSpec {
+                    extent: ep.extent,
+                    distal_extent: ep.ray_extent,
+                    layer_m: p.surface_layer_m,
+                    range_steps: 64,
+                    bins_per_decade: 8.0,
+                },
+                |range_m| {
+                    // As `mix_ratio` for resolved craters.
+                    let mu = ep.mixing_coefficient
+                        * det::exp(ep.mixing_exponent * (det::ln(range_m.max(1e-12)) - ln_unit));
+                    if mu > ep.mixing_cap[0] {
+                        ep.mixing_cap[1] * mu + ep.mixing_cap[2]
+                    } else {
+                        mu
+                    }
+                },
+            );
+            (!kernel.jumps.is_empty()).then(|| {
+                // Beyond a smoothing length of 2πR the field is uniform.
+                let max_len = 2.0 * crate::math::PI * r;
+                let table =
+                    lateral::LogNodes::new((mix_spacing / 100.0).powi(2), max_len * max_len, 6.0);
+                let smooth =
+                    lateral::LogNodes::new((mix_spacing / 2.0).powi(2), max_len * max_len, 2.0);
+                let cascade = lateral::Cascade::new(g, r, max_len);
+                (kernel, table, smooth, cascade)
+            })
+        } else {
+            None
+        };
+        if lateral_mixing.is_some() {
+            // Epoch boundaries: per decade of N1 down to 1 Myr, the present,
+            // and every eruption.
+            let myr = 1.0e6 * crate::config::YEAR_S;
+            let t_gyr = t_gen / GYR;
+            let (n_hi, n_lo) = (n1(t_gyr), n1(myr.min(t_gen) / GYR));
+            let mut bounds = vec![t_gen, 0.0];
+            if myr < t_gen {
+                bounds.push(myr);
+            }
+            let mut k = 1;
+            loop {
+                let target = n_hi * det::pow(10.0, -(k as f64) / lm.epochs_per_decade);
+                if target <= n_lo {
+                    break;
+                }
+                bounds.push(inverse_n1(target, t_gyr) * GYR);
+                k += 1;
+            }
+            for e in &events {
+                if let Event::Eruption { age_s, .. } = e
+                    && *age_s < t_gen
+                {
+                    bounds.push(*age_s);
+                }
+            }
+            bounds.sort_by(|a, b| b.total_cmp(a));
+            bounds.dedup_by(|a, b| (*a - *b).abs() <= 1e-9 * t_gen);
+            for w in bounds.windows(2) {
+                events.push(Event::Mixing {
+                    age_s: w[1],
+                    from_s: w[0],
+                });
+            }
+        }
+        let mut mixing_epochs = 0usize;
+        let comp_species = legend.len();
+
         events.sort_by(|a, b| {
             b.age().total_cmp(&a.age()).then_with(|| match (a, b) {
                 (Event::Impact(x), Event::Impact(y)) => {
@@ -1365,10 +1530,13 @@ impl Process for SurfaceHistory {
                 (Event::Eruption { index: x, .. }, Event::Eruption { index: y, .. }) => x.cmp(y),
                 (Event::Eruption { .. }, Event::Impact(_)) => std::cmp::Ordering::Less,
                 (Event::Impact(_), Event::Eruption { .. }) => std::cmp::Ordering::Greater,
+                // An epoch ending at an event's age is mixed before it.
+                (Event::Mixing { .. }, Event::Mixing { .. }) => std::cmp::Ordering::Equal,
+                (Event::Mixing { .. }, _) => std::cmp::Ordering::Less,
+                (_, Event::Mixing { .. }) => std::cmp::Ordering::Greater,
             })
         });
 
-        let s = (LUNAR_GRAVITY / ctx.planet.surface_gravity_m_s2()).clamp(1e-3, 1e3);
         let mut catalogue: Vec<[f64; 12]> = Vec::new();
         let mut crater_centres: Vec<usize> = Vec::new();
         let mut eruption_rows: Vec<[f64; 10]> = Vec::new();
@@ -1378,7 +1546,24 @@ impl Process for SurfaceHistory {
         let (mut lava_placed, mut lava_capped, mut lava_no_vent) =
             (NeumaierSum::new(), NeumaierSum::new(), NeumaierSum::new());
         let mut footprint = crate::grid::ops::Footprint::new(n);
-        let mut ray_hits: Vec<(usize, f64, f64)> = Vec::new();
+        let mut ray_hits: Vec<(usize, f64)> = Vec::new();
+        // Cost diagnostics for distal ejecta.
+        let (mut ray_cells, mut ray_table, mut ray_hot) = (0u64, 0u64, 0u64);
+        let mut ray_seeds: Vec<CellId> = Vec::new();
+        let ray_scales = [
+            crater::RayScale {
+                azimuth_wavenumber: ep.ray_count,
+                lnq_wavenumber: 0.0,
+                contrast: ep.ray_contrast,
+                modes: ep.ray_modes,
+            },
+            crater::RayScale::clumps(
+                ep.ray_clump_angle_rad,
+                ep.ray_clump_range_ratio,
+                ep.ray_clump_contrast,
+                ep.ray_modes,
+            ),
+        ];
         let spacing = r * (4.0 * crate::math::PI / n as f64).sqrt();
         let source_at = |t: f64| {
             let f = ((vp.start_age_s - t) / (vp.start_age_s - vp.end_age_s)).clamp(0.0, 1.0);
@@ -1733,6 +1918,61 @@ impl Process for SurfaceHistory {
                     }
                     touched.clear();
                 }
+                Event::Mixing { age_s, from_s } => {
+                    let Some((kernel, table, smooth, cascade)) = &lateral_mixing else {
+                        continue;
+                    };
+                    let n1_end = n1(*age_s / GYR);
+                    let max_dn1 = cp.flux_scale * (n1(*from_s / GYR) - n1_end);
+                    let Some(weights) = lateral::EpochWeights::new(kernel, table, smooth, max_dn1)
+                    else {
+                        continue;
+                    };
+                    // Each cell receives the flux since its surface formed.
+                    let at: Vec<Option<(isize, f64)>> = age
+                        .iter()
+                        .map(|&a| {
+                            weights.locate(cp.flux_scale * (n1(a.min(*from_s) / GYR) - n1_end))
+                        })
+                        .collect();
+                    let k = comp_species;
+                    let mut dense = vec![0.0; n * k];
+                    for (c, m) in comp.iter().enumerate() {
+                        for (id, f) in m.iter() {
+                            dense[c * k + id as usize] = f;
+                        }
+                    }
+                    use rayon::prelude::*;
+                    let mut out = dense.clone();
+                    out.par_chunks_mut(k).zip(&at).for_each(|(o, a)| {
+                        let w0 = a.map_or(1.0, |a| weights.weight(a, None));
+                        o.iter_mut().for_each(|v| *v *= w0);
+                    });
+                    let l2s: Vec<f64> = (0..smooth.n).map(|i| smooth.value(i)).collect();
+                    cascade.accumulate(
+                        k,
+                        &dense,
+                        &l2s,
+                        |x, i| at[x].map_or(0.0, |a| weights.weight(a, Some(i))),
+                        &mut out,
+                    );
+                    comp.par_iter_mut().enumerate().for_each(|(c, m)| {
+                        if at[c].is_none() {
+                            return;
+                        }
+                        let o = &out[c * k..(c + 1) * k];
+                        let total: f64 = o.iter().map(|v| v.max(0.0)).sum();
+                        if total > 0.0 {
+                            *m = Mix::from_parts(
+                                o.iter()
+                                    .enumerate()
+                                    .map(|(id, v)| (id as u16, v.max(0.0) / total))
+                                    .filter(|x| x.1 > 1e-9),
+                            );
+                        }
+                    });
+                    mixing_epochs += 1;
+                }
                 Event::Impact(cr) => {
                     let radius = cr.diameter_m / 2.0;
                     let d_km = cr.diameter_m / 1000.0;
@@ -1860,12 +2100,13 @@ impl Process for SurfaceHistory {
                     };
                     // Radial half-width of a cell in ln(range).
                     let cell_half_lnq = |q: f64| 0.5 * spacing / (q * radius).max(1e-9);
+                    // μ = a·(range/unit)^b (local_mixing_ratio), as exp(b·ln)
+                    // so that ln q is shared with the secondaries.
+                    let ln_mix_unit = det::ln(radius / ep.mixing_range_unit_m);
+                    let ln_km = det::ln(radius / 1e3);
                     let mix_ratio = |q: f64| {
-                        let mu = local_mixing_ratio(
-                            q * radius / ep.mixing_range_unit_m,
-                            ep.mixing_coefficient,
-                            ep.mixing_exponent,
-                        );
+                        let mu = ep.mixing_coefficient
+                            * det::exp(ep.mixing_exponent * (det::ln(q.max(1e-12)) + ln_mix_unit));
                         if mu > ep.mixing_cap[0] {
                             ep.mixing_cap[1] * mu + ep.mixing_cap[2]
                         } else {
@@ -1873,14 +2114,7 @@ impl Process for SurfaceHistory {
                         }
                     };
                     let mut ray_rng = SplitMix64::new(cr.seed(ctx.seed));
-                    let mut rays = RayField::new(
-                        &mut ray_rng,
-                        cr.center,
-                        ep.ray_clump_angle_rad,
-                        ep.ray_clump_range_ratio,
-                        ep.ray_contrast,
-                        ep.ray_modes,
-                    );
+                    let mut rays = RayField::new(&mut ray_rng, cr.center, &ray_scales);
                     let cont = ep.continuous_radii;
                     // Clumping ramps in beyond the continuous blanket.
                     let clump_weight = |q: f64| {
@@ -1891,10 +2125,34 @@ impl Process for SurfaceHistory {
                     // strong clump renews (or replaces) less than
                     // `ray_min_renewal` of a cell.
                     let q_cap = ep.ray_extent.min(crate::math::PI * r / radius).max(cont);
+                    // Fraction of a cell renewed by a churned thickness
+                    // `disturbed` at range q: as a sheet (thickness over the
+                    // skin) in the continuous blanket, through secondaries
+                    // beyond it, blended over the clumping ramp.
+                    let d_km = cr.diameter_m / 1e3;
+                    let secondaries = crater::SecondaryRenewal::new(
+                        d_km,
+                        ep.secondary_depth_ratio,
+                        ep.secondary_size_fit,
+                        ep.reset_thickness_m,
+                    );
+                    let renewal = |q: f64, disturbed: f64| {
+                        let sheet = (disturbed / ep.reset_thickness_m).min(1.0);
+                        let w = clump_weight(q);
+                        if w == 0.0 {
+                            return sheet;
+                        }
+                        let h = secondaries.depth_m(det::ln(q.max(1e-12)) + ln_km);
+                        // Secondaries land at random, so their renewed
+                        // patches overlap: Poisson cover 1 − exp(−area)
+                        // (Elliott et al. 2018, eq. 7). A continuous sheet
+                        // does not overlap itself.
+                        (1.0 - w) * sheet + w * (1.0 - det::exp(-disturbed / h))
+                    };
                     let matters = |q: f64, c_max: f64| {
                         let mu = mix_ratio(q);
                         let disturbed = ejecta_scale / (q * q * q) * c_max * (1.0 + mu);
-                        (disturbed / ep.reset_thickness_m).min(1.0) >= ep.ray_min_renewal
+                        renewal(q, disturbed) >= ep.ray_min_renewal
                             || (disturbed / p.surface_layer_m).min(1.0) / (1.0 + mu)
                                 >= ep.ray_min_renewal
                     };
@@ -1905,19 +2163,19 @@ impl Process for SurfaceHistory {
                         }
                         q.min(q_cap)
                     };
-                    let mut reach = reach_of(rays.typical_max());
-                    // Renormalise this crater's clumps when its distal
-                    // region spans enough cells for one realisation's
-                    // excess or deficit to matter.
-                    let disc_cells = (1.0 - det::cos(reach * radius / r)) * 0.5 * n as f64;
-                    if ep.ray_contrast > 0.0 && disc_cells > 300.0 && reach > cont {
-                        let corr = ep.ray_clump_range_ratio * ep.ray_clump_angle_rad;
-                        let nodes =
-                            ((det::ln(reach / cont) / (0.25 * corr)).ceil() as usize).clamp(2, 128);
-                        rays.normalize(cont, reach, nodes, 512, |q| {
-                            (cell_half_angle(q), cell_half_lnq(q))
-                        });
-                        reach = reach_of(rays.typical_max());
+                    // Tabulate this crater's clumps out to a bound, then
+                    // follow distal ejecta only as far as the table's own
+                    // maxima still matter.
+                    let bound = reach_of(rays.typical_max());
+                    let mut reach = cont;
+                    if bound > cont {
+                        rays.tabulate(cont, bound, |q| (cell_half_angle(q), cell_half_lnq(q)));
+                        ray_table += rays.table_size() as u64;
+                        for (q, c_max) in rays.row_maxima() {
+                            if matters(q, c_max) {
+                                reach = reach.max(q);
+                            }
+                        }
                     }
                     let concentration = |p: crate::math::Vec3, q: f64| {
                         if q <= cont {
@@ -1956,7 +2214,11 @@ impl Process for SurfaceHistory {
                             blend(&mut comp[c], &excavated, phi);
                         }
                         // Everything churned is fresh, local material too.
-                        let fresh = (disturbed / ep.reset_thickness_m).min(1.0);
+                        let fresh = if sc.q <= 1.0 {
+                            1.0
+                        } else {
+                            renewal(sc.q, disturbed)
+                        };
                         renew(
                             &mut exposure[c],
                             &bins.single(cr.age_s),
@@ -1971,36 +2233,94 @@ impl Process for SurfaceHistory {
                         let reach_chord =
                             2.0 * det::sin(0.5 * (reach * radius / r).min(crate::math::PI));
                         let (b2, r2c) = (blanket_chord * blanket_chord, reach_chord * reach_chord);
+                        // Visit only the azimuth sectors where the clumps
+                        // can reach the concentration that matters at each
+                        // range: the smallest c with matters(q, c), by
+                        // bisection (matters grows with c).
+                        let threshold = |q: f64| {
+                            if !matters(q, 1e6) {
+                                return f64::INFINITY;
+                            }
+                            let (mut lo, mut hi) = (0.0f64, 1e6f64);
+                            for _ in 0..60 {
+                                let mid = if lo > 0.0 {
+                                    (lo * hi).sqrt()
+                                } else {
+                                    hi * 1e-9
+                                };
+                                if matters(q, mid) {
+                                    hi = mid;
+                                } else {
+                                    lo = mid;
+                                }
+                                if hi - lo <= 1e-3 * hi {
+                                    break;
+                                }
+                            }
+                            lo
+                        };
+                        let sectors = rays.sectors(threshold);
+                        ray_seeds.clear();
+                        let mut hint = g.locate(cr.center);
+                        for (q, az) in sectors.seeds() {
+                            if q <= ep.extent || q > reach {
+                                continue;
+                            }
+                            hint = g.locate_from(rays.point(q * radius / r, az), hint);
+                            ray_seeds.push(hint);
+                        }
+                        ray_hot += sectors.hot_count() as u64;
                         ray_hits.clear();
-                        footprint.flood(g, cr.center, |c| {
+                        footprint.flood_from(g, &ray_seeds, |c| {
                             let p = pos[c as usize];
                             let d2 = (p - cr.center).length_squared();
-                            if d2 <= b2 {
-                                return true;
-                            }
-                            if d2 > r2c {
+                            if d2 <= b2 || d2 > r2c {
                                 return false;
                             }
                             let q = p.angle_to(cr.center) * r / radius;
-                            ray_hits.push((c as usize, q, concentration(p, q)));
+                            if !sectors.keep(rays.azimuth(p), q) {
+                                return false;
+                            }
+                            ray_hits.push((c as usize, q));
                             true
                         });
                         ray_hits.sort_unstable_by_key(|h| h.0);
-                        for &(c, q, conc) in &ray_hits {
+                        ray_cells += ray_hits.len() as u64;
+                        let fresh_mix = bins.single(cr.age_s);
+                        let apply = |c: usize, q: f64, comp_c: &mut Mix, exposure_c: &mut Mix| {
                             if surface_age[c] <= cr.age_s {
-                                continue;
+                                return;
                             }
+                            let conc = concentration(pos[c], q);
                             let mu = mix_ratio(q);
                             let disturbed = ejecta_scale / (q * q * q) * conc * (1.0 + mu);
                             let phi = (disturbed / p.surface_layer_m).min(1.0) / (1.0 + mu);
                             if phi > 0.0 {
-                                blend(&mut comp[c], &excavated, phi);
+                                blend(comp_c, &excavated, phi);
                             }
-                            renew(
-                                &mut exposure[c],
-                                &bins.single(cr.age_s),
-                                (disturbed / ep.reset_thickness_m).min(1.0),
-                            );
+                            renew(exposure_c, &fresh_mix, renewal(q, disturbed));
+                        };
+                        // Each cell is updated from its own state only, so
+                        // splitting the cells among threads changes nothing.
+                        const CHUNK: usize = 2048;
+                        if ray_hits.len() >= 8 * CHUNK {
+                            use rayon::prelude::*;
+                            let hits = &ray_hits;
+                            comp.par_chunks_mut(CHUNK)
+                                .zip(exposure.par_chunks_mut(CHUNK))
+                                .enumerate()
+                                .for_each(|(k, (cc, ee))| {
+                                    let lo = k * CHUNK;
+                                    let hi = lo + cc.len();
+                                    let i0 = hits.partition_point(|h| h.0 < lo);
+                                    for &(c, q) in hits[i0..].iter().take_while(|h| h.0 < hi) {
+                                        apply(c, q, &mut cc[c - lo], &mut ee[c - lo]);
+                                    }
+                                });
+                        } else {
+                            for &(c, q) in &ray_hits {
+                                apply(c, q, &mut comp[c], &mut exposure[c]);
+                            }
                         }
                     }
                     rim_ratio.push(carved.rim / pike_rim);
@@ -2073,25 +2393,9 @@ impl Process for SurfaceHistory {
 
         // Ejecta of unresolved craters: N1(t)·∫ (π/8)·depth·D² dN over 10 m … d_min.
         let integral_km = {
-            let (lo, hi) = (
-                det::ln(NPF_MIN_KM),
-                det::ln((d_min / 1000.0).max(NPF_MIN_KM)),
-            );
-            let steps = 400;
             let mut acc = NeumaierSum::new();
-            for i in 0..steps {
-                let a = det::exp(lo + (hi - lo) * i as f64 / steps as f64);
-                let b = det::exp(lo + (hi - lo) * (i + 1) as f64 / steps as f64);
-                let d = (a * b).sqrt();
-                let (depth_km, _) = pike_lunar(d / s);
-                acc.add(
-                    (npf_relative(a) - npf_relative(b)) * (1.0 + ep.bulking) * crate::math::PI
-                        / 8.0
-                        * depth_km
-                        * s
-                        * d
-                        * d,
-                );
+            for b in &small {
+                acc.add(b.per_n1_km2 * b.ejecta_km3);
             }
             acc.value() // km³ per km² per unit N1, i.e. km
         };
@@ -2252,6 +2556,9 @@ impl Process for SurfaceHistory {
             "lava_volume_without_vent_m3": lava_no_vent.value(),
             "vent_model": if volcanism { serde_json::json!(vp.vent_model) } else { serde_json::Value::Null },
             "dikes_stalled": dikes_stalled,
+            "distal_ejecta_cells": ray_cells,
+            "distal_ejecta_table_entries": ray_table,
+            "distal_ejecta_table_entries_visited": ray_hot,
             "magma_density_model": if volcanism { serde_json::json!(vp.magma_density_model) } else { serde_json::Value::Null },
             "melt_densities": melt_columns.as_ref().map(|m| serde_json::json!(m.3)),
             "lava_surface_fraction": lava_area,
@@ -2272,6 +2579,21 @@ impl Process for SurfaceHistory {
         });
         if let (Some(dst), serde_json::Value::Object(src)) = (info.as_object_mut(), basin_info) {
             dst.extend(src);
+        }
+        if let Some(dst) = info.as_object_mut() {
+            dst.extend(
+                serde_json::json!({
+                    "lateral_mixing": lateral_mixing.is_some(),
+                    "lateral_mixing_epochs": mixing_epochs,
+                    "lateral_replacements_per_n1":
+                        lateral_mixing.as_ref().map(|m| m.0.total_rate()),
+                    "lateral_replacements_beyond_cell_per_n1":
+                        lateral_mixing.as_ref().map(|m| m.0.rate_beyond(mix_spacing)),
+                })
+                .as_object()
+                .expect("object")
+                .clone(),
+            );
         }
         Ok(vec![
             FieldData::Scalar(elev),

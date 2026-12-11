@@ -199,6 +199,19 @@ impl Footprint {
         &mut self,
         grid: &dyn SphereGrid,
         center: Vec3,
+        keep: impl FnMut(CellId) -> bool,
+    ) -> &[CellId] {
+        let start = grid.locate(center);
+        self.flood_from(grid, &[start], keep)
+    }
+
+    /// As [`Footprint::flood`], from several start cells (each expanded
+    /// whether or not `keep` accepts it): every kept cell connected to one
+    /// of them through kept cells, sorted.
+    pub fn flood_from(
+        &mut self,
+        grid: &dyn SphereGrid,
+        seeds: &[CellId],
         mut keep: impl FnMut(CellId) -> bool,
     ) -> &[CellId] {
         if self.stamp.len() != grid.cell_count() {
@@ -211,19 +224,26 @@ impl Footprint {
             self.generation = 1;
         }
         let gen_ = self.generation;
-        let start = grid.locate(center);
         let offsets = grid.neighbor_offsets();
         let nbrs = grid.neighbor_indices();
         self.out.clear();
         self.queue.clear();
-        self.stamp[start as usize] = gen_;
-        self.queue.push_back(start);
+        for &c in seeds {
+            if self.stamp[c as usize] != gen_ {
+                self.stamp[c as usize] = gen_;
+                self.queue.push_back(c);
+            }
+        }
+        let n_seeds = self.queue.len();
+        let mut popped = 0;
         while let Some(c) = self.queue.pop_front() {
+            let seed = popped < n_seeds;
+            popped += 1;
             let inside = keep(c);
             if inside {
                 self.out.push(c);
             }
-            if inside || c == start {
+            if inside || seed {
                 for &m in &nbrs[offsets[c as usize] as usize..offsets[c as usize + 1] as usize] {
                     if self.stamp[m as usize] != gen_ {
                         self.stamp[m as usize] = gen_;

@@ -62,6 +62,10 @@ pub mod det {
     pub fn log2(x: f64) -> f64 {
         libm::log2(x)
     }
+    #[inline]
+    pub fn cbrt(x: f64) -> f64 {
+        libm::cbrt(x)
+    }
     pub fn pow(x: f64, y: f64) -> f64 {
         libm::pow(x, y)
     }

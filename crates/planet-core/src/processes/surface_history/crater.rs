@@ -428,65 +428,175 @@ pub fn carve(
     })
 }
 
-/// Rays: beyond the continuous blanket, ejecta lands unevenly. The ejecta
-/// curtain breaks into clumps through inelastic collisions between grains in
-/// the excavation flow (Kadono et al. 2019, arXiv:1912.08994): clumps
-/// subtend a nearly constant angle θc ≈ 0.05–0.065 rad, independent of
-/// impact speed and grain size, and θc is of the order of the ratio of the
-/// grains' fluctuation velocity to their radial velocity. Since ballistic
-/// range grows as v², a velocity spread of θc spreads a clump over about
-/// 2·θc in ln(range): clumps land as streaks elongated radially, which is
-/// what makes rays.
+/// Rays: beyond the continuous blanket, ejecta lands unevenly, at two
+/// scales.
+///
+/// - **Prominent rays.** Sabuwala et al. (2018, PRL 120, 264501) traced the
+///   grains of each ray back to one valley in a narrow annulus at the edge
+///   of the impactor, ejected early: the rays are seeded by the topography
+///   of the impact site, their number N ∝ D_impactor/λ (λ the wavelength of
+///   the ground's undulation), independent of impact speed. Seeded at one
+///   azimuth, a ray is continuous outward, as lunar rays are traced from the
+///   crater (Elliott et al. 2018; Singer et al. 2020). This engine does not
+///   resolve the ground at impactor scale, so the expected number of rays is
+///   a parameter (`RayScale::azimuth_wavenumber`), constant in range.
+/// - **Clumps.** The curtain also breaks into clusters through inelastic
+///   collisions between grains (Kadono et al. 2019, arXiv:1912.08994),
+///   spaced at a nearly constant angle θc ≈ 0.05–0.065 rad independent of
+///   impact speed and grain size. Their extent in range is set by the
+///   grains' velocity spread.
 ///
 /// The deposit at azimuth φ and range q (crater radii) is multiplied by a
-/// lognormal concentration C = exp(σ·G − σ²/2), where G is a unit-variance
-/// Gaussian field in (φ, ln q) with Gaussian correlation lengths θc and
-/// `range_ratio`·θc, built from random Fourier modes (integer azimuthal
-/// wavenumbers, so the field is periodic). Its mean over azimuth is 1, so
-/// the deposit keeps the continuous law's mass on average; a realisation's
-/// mean can be renormalised per range ([`RayField::normalize`]). A cell
-/// wider than the clumps sees the field averaged over its window: each mode
-/// is damped by sinc(k·half_window), and the lognormal is taken over the
-/// smoothed field with its reduced variance, so the cell mean stays 1.
-///
-/// The amplitude σ is an assumption: no source gives the contrast of the
-/// clumps. Where the deposit thins below the weathered skin, renewal fades
-/// out, so rays end where the ejecta law and the concentration say they do
-/// rather than at a set length.
+/// lognormal concentration C = exp(G − Var G/2), where G is a sum of
+/// Gaussian fields in (φ, ln q), one per [`RayScale`], each built from
+/// random Fourier modes with Gaussian spectra (integer azimuthal
+/// wavenumbers, so the field is periodic). C's mean over azimuth is 1, so
+/// the deposit keeps the continuous law's mass on average, and tabulated
+/// rows are renormalised to exactly 1 ([`RayField::tabulate`]). A cell
+/// wider than a scale sees it averaged over its window: each mode is damped
+/// by the window ([`window`]), and the lognormal is taken over the smoothed field
+/// with its reduced variance, so the cell mean stays 1. Where the deposit
+/// thins below the weathered skin, renewal fades out, so rays end where the
+/// ejecta law and the concentration say they do rather than at a set length.
 #[derive(Debug, Clone)]
 pub struct RayField {
-    /// (azimuthal wavenumber, ln-range wavenumber, phase).
-    modes: Vec<(f64, f64, f64)>,
-    sigma: f64,
+    /// (azimuthal wavenumber, ln-range wavenumber, phase, amplitude).
+    modes: Vec<(f64, f64, f64, f64)>,
+    scales: Vec<RayScale>,
+    centre: Vec3,
     east: Vec3,
     north: Vec3,
-    /// Renormalisation: ln q nodes and the factor at each.
-    norm: Vec<(f64, f64)>,
+    /// The field tabulated per crater ([`RayField::tabulate`]): rows at
+    /// increasing ln q, each a periodic table over azimuth, normalised to
+    /// mean 1.
+    rows: Vec<(f64, Vec<f64>)>,
 }
 
-fn sinc(x: f64) -> f64 {
-    if x.abs() < 1e-8 { 1.0 } else { det::sin(x) / x }
+/// One scale of a [`RayField`]: a Gaussian field with Gaussian spectra,
+/// standard deviations `azimuth_wavenumber` (rad⁻¹) and `lnq_wavenumber`
+/// (per unit ln q; 0 = constant in range), and standard deviation
+/// `contrast` (of ln C), from `modes` random Fourier modes.
+///
+/// With a Gaussian spectrum of standard deviation k (rad⁻¹), the expected
+/// number of up-crossings of the median around the full circle is k (Rice),
+/// so for prominent rays k is the expected number of rays. A spectrum
+/// exp(−c²f²) in cycles f per radian (Kadono et al. 2019, who call c the
+/// spacing of the clusters) has k = √2·π/c.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RayScale {
+    pub azimuth_wavenumber: f64,
+    pub lnq_wavenumber: f64,
+    pub contrast: f64,
+    pub modes: u32,
+}
+
+impl RayScale {
+    /// The scale for clusters spaced at `spacing` rad (Kadono's θc) in
+    /// azimuth and `range_ratio`·`spacing` in ln q.
+    pub fn clumps(spacing: f64, range_ratio: f64, contrast: f64, modes: u32) -> Self {
+        let k = std::f64::consts::SQRT_2 * crate::math::PI;
+        RayScale {
+            azimuth_wavenumber: k / spacing,
+            lnq_wavenumber: k / (range_ratio * spacing),
+            contrast,
+            modes,
+        }
+    }
+}
+
+/// Damping of a mode of wavenumber k averaged over a cell of half-width h:
+/// a Gaussian window with the variance of the box, h²/3. A box would give
+/// sinc(k·h), whose slow tail keeps modes far finer than the cell; the
+/// Gaussian drops them, and a cell is no box anyway.
+fn window(k: f64, h: f64) -> f64 {
+    det::exp(-(k * h) * (k * h) / 6.0)
+}
+
+/// Depth of fresh material that distal ejecta must churn per unit area
+/// renewed, at `range_km` from a primary `primary_diameter_km` across.
+///
+/// Distal ejecta renews the surface where secondary craters and their own
+/// ejecta put down at least the weathered skin `skin_m` of fresh material
+/// (Elliott et al. 2018; Hawke et al. 2004). A secondary of diameter d and
+/// depth k·d, spreading its cavity volume as the same (r/R)⁻³ blanket as a
+/// primary (rim thickness k·d/3), covers ≥ `skin_m` out to
+/// q_h = (k·d / 3·skin)^(1/3) radii, so it renews π(d/2)²·q_h² of ground
+/// for a volume π(d/2)²·k·d/2: the depth per area renewed is
+/// k·d / (2·q_h²) = ½ (k·d)^(1/3) (3·skin)^(2/3). It depends on d only as a
+/// cube root. If k·d < skin the secondaries are too shallow to renew
+/// anything (∞). d is the largest secondary at that range, from Singer et
+/// al. (2020, JGR Planets 125, Table 3): d = C·D^m · R^(n·ln D) km, with D
+/// and R in km. That fit is lunar (±50 %), and taking the largest secondary
+/// as representative assumes the churned volume sits mostly in the largest
+/// ones; the cube root makes both matter little.
+pub fn renewal_depth_m(
+    primary_diameter_km: f64,
+    range_km: f64,
+    depth_ratio: f64,
+    size_fit: [f64; 3],
+    skin_m: f64,
+) -> f64 {
+    SecondaryRenewal::new(primary_diameter_km, depth_ratio, size_fit, skin_m)
+        .depth_m(det::ln(range_km.max(1e-9)))
+}
+
+/// [`renewal_depth_m`] for one primary, with the per-crater factors taken
+/// out: d = exp(ln_c + slope·ln R).
+#[derive(Debug, Clone, Copy)]
+pub struct SecondaryRenewal {
+    ln_c: f64,
+    slope: f64,
+    depth_ratio: f64,
+    skin_m: f64,
+    skin_factor: f64,
+}
+
+impl SecondaryRenewal {
+    pub fn new(
+        primary_diameter_km: f64,
+        depth_ratio: f64,
+        size_fit: [f64; 3],
+        skin_m: f64,
+    ) -> Self {
+        let [c, m, n] = size_fit;
+        let ln_d = det::ln(primary_diameter_km.max(1e-9));
+        SecondaryRenewal {
+            ln_c: det::ln(1e3 * c) + m * ln_d,
+            slope: n * ln_d,
+            depth_ratio,
+            skin_m,
+            skin_factor: 0.5 * det::pow(3.0 * skin_m, 2.0 / 3.0),
+        }
+    }
+
+    /// Renewal depth (m) at ln(range in km).
+    pub fn depth_m(&self, ln_range_km: f64) -> f64 {
+        let kd = self.depth_ratio * det::exp(self.ln_c + self.slope * ln_range_km);
+        if kd < self.skin_m {
+            f64::INFINITY
+        } else if kd < 3.0 * self.skin_m {
+            0.5 * kd
+        } else {
+            det::cbrt(kd) * self.skin_factor
+        }
+    }
 }
 
 impl RayField {
-    pub fn new(
-        rng: &mut SplitMix64,
-        centre: Vec3,
-        clump_angle: f64,
-        range_ratio: f64,
-        sigma: f64,
-        modes: u32,
-    ) -> Self {
-        let range_corr = range_ratio * clump_angle;
-        let modes = (0..modes)
-            .map(|_| {
-                // Spectrum of a Gaussian correlation exp(−Δ²/2ℓ²): k ~ N(0, 1/ℓ).
-                let k_az = det::floor(rng.gaussian() / clump_angle + 0.5);
-                let k_s = rng.gaussian() / range_corr;
+    pub fn new(rng: &mut SplitMix64, centre: Vec3, scales: &[RayScale]) -> Self {
+        let mut modes = Vec::new();
+        for sc in scales {
+            if sc.contrast == 0.0 || sc.modes == 0 {
+                continue;
+            }
+            let amp = sc.contrast * (2.0 / sc.modes as f64).sqrt();
+            for _ in 0..sc.modes {
+                let k_az = det::floor(rng.gaussian() * sc.azimuth_wavenumber + 0.5);
+                let k_s = rng.gaussian() * sc.lnq_wavenumber;
                 let phase = rng.next_f64() * 2.0 * crate::math::PI;
-                (k_az, k_s, phase)
-            })
-            .collect();
+                modes.push((k_az, k_s, phase, amp));
+            }
+        }
         let up = if centre.z.abs() < 0.9 {
             Vec3::new(0.0, 0.0, 1.0)
         } else {
@@ -496,10 +606,11 @@ impl RayField {
         let north = centre.cross(east);
         RayField {
             modes,
-            sigma,
+            scales: scales.to_vec(),
+            centre,
             east,
             north,
-            norm: Vec::new(),
+            rows: Vec::new(),
         }
     }
 
@@ -508,83 +619,280 @@ impl RayField {
         det::atan2(p.dot(self.north), p.dot(self.east))
     }
 
+    /// The point `angle` radians from the centre at azimuth `az`.
+    pub fn point(&self, angle: f64, az: f64) -> Vec3 {
+        let dir = self.east * det::cos(az) + self.north * det::sin(az);
+        (self.centre * det::cos(angle) + dir * det::sin(angle)).normalize()
+    }
+
+    /// [`RayField::raw`] at `m` equally spaced azimuths from −π, by rotating
+    /// each mode's phase rather than evaluating cosines.
+    fn raw_row(&self, m: usize, q: f64, half_az: f64, half_lnq: f64) -> Vec<f64> {
+        if self.modes.is_empty() {
+            return vec![1.0; m];
+        }
+        let s = det::ln(q.max(1e-12));
+        let step = 2.0 * crate::math::PI / m as f64;
+        let mut g = vec![0.0; m];
+        let mut var = 0.0;
+        for &(k_az, k_s, ph, amp) in &self.modes {
+            let a = amp * window(k_az, half_az) * window(k_s, half_lnq);
+            var += 0.5 * a * a;
+            if a.abs() < 1e-2 * amp {
+                continue; // averaged away by the window
+            }
+            let theta0 = -k_az * crate::math::PI + k_s * s + ph;
+            let (mut c, mut sn) = (det::cos(theta0), det::sin(theta0));
+            let (rc, rs) = (det::cos(k_az * step), det::sin(k_az * step));
+            for v in g.iter_mut() {
+                *v += a * c;
+                let nc = c * rc - sn * rs;
+                sn = c * rs + sn * rc;
+                c = nc;
+            }
+        }
+        g.iter().map(|&x| det::exp(x - 0.5 * var)).collect()
+    }
+
     /// Concentration before renormalisation, at azimuth `az` and range `q`,
     /// averaged over a window of half-widths `half_az` (rad) and `half_lnq`.
     fn raw(&self, az: f64, q: f64, half_az: f64, half_lnq: f64) -> f64 {
-        if self.modes.is_empty() || self.sigma == 0.0 {
+        if self.modes.is_empty() {
             return 1.0;
         }
         let s = det::ln(q.max(1e-12));
-        let amp2 = 2.0 / self.modes.len() as f64;
         let (mut g, mut var) = (0.0, 0.0);
-        for &(k_az, k_s, ph) in &self.modes {
-            let damp = sinc(k_az * half_az) * sinc(k_s * half_lnq);
-            g += damp * det::cos(k_az * az + k_s * s + ph);
-            var += damp * damp;
+        for &(k_az, k_s, ph, amp) in &self.modes {
+            let a = amp * window(k_az, half_az) * window(k_s, half_lnq);
+            g += a * det::cos(k_az * az + k_s * s + ph);
+            var += 0.5 * a * a;
         }
-        let g = g * amp2.sqrt();
-        let var = var * 0.5 * amp2;
-        det::exp(self.sigma * g - 0.5 * self.sigma * self.sigma * var)
+        det::exp(g - 0.5 * var)
     }
 
     /// Concentration (mean 1 over azimuth) at `p`, `q` crater radii from the
-    /// centre, for a cell of the given half-widths.
+    /// centre, for a cell of the given half-widths. Read from the table if
+    /// there is one (the half-widths are then those it was built with).
     pub fn concentration(&self, p: Vec3, q: f64, half_az: f64, half_lnq: f64) -> f64 {
-        self.raw(self.azimuth(p), q, half_az, half_lnq) * self.norm_at(q)
-    }
-
-    fn norm_at(&self, q: f64) -> f64 {
-        let n = self.norm.len();
-        if n == 0 {
-            return 1.0;
+        let az = self.azimuth(p);
+        if self.rows.is_empty() {
+            return self.raw(az, q, half_az, half_lnq);
         }
         let s = det::ln(q.max(1e-12));
-        if s <= self.norm[0].0 {
-            return self.norm[0].1;
+        let n = self.rows.len();
+        let at = |row: &[f64]| {
+            let m = row.len();
+            let x = (az + crate::math::PI) / (2.0 * crate::math::PI) * m as f64;
+            let j = det::floor(x);
+            let f = x - j;
+            let j = (j as i64).rem_euclid(m as i64) as usize;
+            row[j] + f * (row[(j + 1) % m] - row[j])
+        };
+        if s <= self.rows[0].0 {
+            return at(&self.rows[0].1);
         }
-        if s >= self.norm[n - 1].0 {
-            return self.norm[n - 1].1;
+        if s >= self.rows[n - 1].0 {
+            return at(&self.rows[n - 1].1);
         }
-        let i = self.norm.partition_point(|x| x.0 <= s) - 1;
-        let (a, b) = (self.norm[i], self.norm[i + 1]);
-        a.1 + (s - a.0) / (b.0 - a.0) * (b.1 - a.1)
+        let i = self.rows.partition_point(|r| r.0 <= s) - 1;
+        let (a, b) = (&self.rows[i], &self.rows[i + 1]);
+        let f = (s - a.0) / (b.0 - a.0);
+        let (ca, cb) = (at(&a.1), at(&b.1));
+        ca + f * (cb - ca)
     }
 
-    /// Make this realisation's azimuthal mean exactly 1 at `nodes` ranges
-    /// between `q_lo` and `q_hi` (interpolated between them), for cells with
-    /// the half-widths `windows(q)` returns.
-    pub fn normalize(
-        &mut self,
-        q_lo: f64,
-        q_hi: f64,
-        nodes: usize,
-        samples: usize,
-        windows: impl Fn(f64) -> (f64, f64),
-    ) {
-        self.norm.clear();
+    /// Tabulate the field from `q_lo` to `q_hi` crater radii for cells of
+    /// the half-widths `windows(q)` returns. Azimuth is sampled at the larger
+    /// of half the finest surviving scale's correlation angle (1/k) and 1.5
+    /// half-widths of the cell (at most 0.5 rad), rows are spaced likewise in ln q
+    /// (at most 0.25 apart), and the table is read by linear interpolation. Each row is normalised to mean 1, so
+    /// this realisation conserves the deposit exactly at every row.
+    pub fn tabulate(&mut self, q_lo: f64, q_hi: f64, windows: impl Fn(f64) -> (f64, f64)) {
+        self.rows.clear();
+        // Correlation lengths (azimuth, ln q) of the scales a cell of
+        // half-widths (ha, hl) still sees: at one standard deviation of its
+        // spectrum a scale keeps exp(−9/6) ≈ 0.2 of its amplitude.
+        let corr = |ha: f64, hl: f64| {
+            let mut c = (f64::INFINITY, f64::INFINITY);
+            for sc in &self.scales {
+                if sc.contrast == 0.0
+                    || sc.modes == 0
+                    || sc.azimuth_wavenumber * ha > 3.0
+                    || sc.lnq_wavenumber * hl > 3.0
+                {
+                    continue;
+                }
+                c.0 = c.0.min(1.0 / sc.azimuth_wavenumber.max(1e-9));
+                if sc.lnq_wavenumber > 0.0 {
+                    c.1 = c.1.min(1.0 / sc.lnq_wavenumber);
+                }
+            }
+            c
+        };
+        // Row positions and sizes first (cheap), then the rows in parallel:
+        // each depends only on its own range, so the table is the same for
+        // any number of threads.
         let (s_lo, s_hi) = (det::ln(q_lo), det::ln(q_hi.max(q_lo * 1.0001)));
-        let nodes = nodes.max(2);
-        for j in 0..nodes {
-            let s = s_lo + (s_hi - s_lo) * j as f64 / (nodes - 1) as f64;
+        let mut plan: Vec<(f64, usize, f64, f64)> = Vec::new();
+        let mut s = s_lo;
+        loop {
             let q = det::exp(s);
             let (ha, hl) = windows(q);
-            let mut sum = NeumaierSum::new();
-            for i in 0..samples {
-                let az =
-                    -crate::math::PI + 2.0 * crate::math::PI * (i as f64 + 0.5) / samples as f64;
-                sum.add(self.raw(az, q, ha, hl));
+            let (corr_az, corr_s) = corr(ha, hl);
+            let m = ((2.0 * crate::math::PI / (0.5 * corr_az).max(1.5 * ha).min(0.5)).ceil()
+                as usize)
+                .clamp(8, 8192);
+            plan.push((s, m, ha, hl));
+            if s >= s_hi {
+                break;
             }
-            let mean = sum.value() / samples as f64;
-            self.norm
-                .push((s, if mean > 0.0 { 1.0 / mean } else { 1.0 }));
+            s = (s + (0.5 * corr_s).max(1.5 * hl).min(0.25)).min(s_hi);
+        }
+        use rayon::prelude::*;
+        let build = |&(s, m, ha, hl): &(f64, usize, f64, f64)| {
+            let mut row = self.raw_row(m, det::exp(s), ha, hl);
+            let mut sum = NeumaierSum::new();
+            for &v in &row {
+                sum.add(v);
+            }
+            let mean = sum.value() / m as f64;
+            if mean > 0.0 {
+                for v in &mut row {
+                    *v /= mean;
+                }
+            }
+            (s, row)
+        };
+        let work: usize = plan.iter().map(|r| r.1).sum::<usize>() * self.modes.len();
+        self.rows = if work > 200_000 {
+            plan.par_iter().map(build).collect()
+        } else {
+            plan.iter().map(build).collect()
+        };
+    }
+
+    /// Number of entries in the table.
+    pub fn table_size(&self) -> usize {
+        self.rows.iter().map(|r| r.1.len()).sum()
+    }
+
+    /// Rows of the table: (q, largest concentration in the row).
+    pub fn row_maxima(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+        self.rows
+            .iter()
+            .map(|(s, row)| (det::exp(*s), row.iter().copied().fold(0.0, f64::max)))
+    }
+
+    /// Where the tabulated field can reach `threshold(q)`: per row, the
+    /// azimuth intervals between table nodes either of which is at or above
+    /// the lowest threshold of the row and its neighbours. Any point whose
+    /// interpolated concentration reaches the threshold lies in a flagged
+    /// interval of one of the two rows around it, provided the threshold
+    /// does not dip between rows.
+    pub fn sectors(&self, threshold: impl Fn(f64) -> f64) -> RaySectors {
+        let t: Vec<f64> = self.rows.iter().map(|r| threshold(det::exp(r.0))).collect();
+        let n = self.rows.len();
+        let hot = (0..n)
+            .map(|i| {
+                let lo = t[i.saturating_sub(1)].min(t[i]).min(t[(i + 1).min(n - 1)]);
+                let row = &self.rows[i].1;
+                let m = row.len();
+                (0..m).map(|j| row[j].max(row[(j + 1) % m]) >= lo).collect()
+            })
+            .collect();
+        RaySectors {
+            s: self.rows.iter().map(|r| r.0).collect(),
+            hot,
         }
     }
 
     /// A practical upper bound on the concentration: three standard
     /// deviations of the unsmoothed field.
     pub fn typical_max(&self) -> f64 {
-        let n = self.norm.iter().map(|x| x.1).fold(1.0, f64::max);
-        det::exp(3.0 * self.sigma - 0.5 * self.sigma * self.sigma) * n
+        let var: f64 = self
+            .scales
+            .iter()
+            .filter(|s| s.modes > 0)
+            .map(|s| s.contrast * s.contrast)
+            .sum();
+        det::exp(3.0 * var.sqrt() - 0.5 * var)
+    }
+}
+
+/// Azimuth intervals of a tabulated [`RayField`] where the concentration
+/// can reach a threshold ([`RayField::sectors`]).
+#[derive(Debug, Clone)]
+pub struct RaySectors {
+    /// ln q of each row.
+    s: Vec<f64>,
+    /// Per row, per interval [j, j+1] of its azimuth nodes.
+    hot: Vec<Vec<bool>>,
+}
+
+impl RaySectors {
+    fn index(row: &[bool], az: f64) -> usize {
+        let m = row.len();
+        let x = (az + crate::math::PI) / (2.0 * crate::math::PI) * m as f64;
+        (det::floor(x) as i64).rem_euclid(m as i64) as usize
+    }
+
+    /// Whether (azimuth, q) can reach the threshold.
+    pub fn keep(&self, az: f64, q: f64) -> bool {
+        let n = self.s.len();
+        if n == 0 {
+            return false;
+        }
+        let s = det::ln(q.max(1e-12));
+        let hot = |i: usize| self.hot[i][Self::index(&self.hot[i], az)];
+        if s <= self.s[0] {
+            return hot(0);
+        }
+        if s >= self.s[n - 1] {
+            return hot(n - 1);
+        }
+        let i = self.s.partition_point(|&v| v <= s) - 1;
+        hot(i) || hot(i + 1)
+    }
+
+    /// (q, azimuth) at the middle of every run of flagged intervals in a
+    /// row: a flood from these reaches every flagged cell connected to one.
+    pub fn seeds(&self) -> Vec<(f64, f64)> {
+        let mut out = Vec::new();
+        for (&s, row) in self.s.iter().zip(&self.hot) {
+            let m = row.len();
+            let step = 2.0 * crate::math::PI / m as f64;
+            let q = det::exp(s);
+            if row.iter().all(|&h| h) {
+                out.push((q, 0.0));
+                continue;
+            }
+            // Start just after a cold interval so runs don't wrap.
+            let start = (0..m).find(|&j| !row[j]).unwrap_or(0);
+            let mut j = 0;
+            while j < m {
+                let k = (start + j) % m;
+                if !row[k] {
+                    j += 1;
+                    continue;
+                }
+                let mut len = 0;
+                while j + len < m && row[(start + j + len) % m] {
+                    len += 1;
+                }
+                let mid = (start + j) as f64 + 0.5 * len as f64;
+                out.push((q, -crate::math::PI + mid * step));
+                j += len;
+            }
+        }
+        out
+    }
+
+    /// Number of flagged intervals.
+    pub fn hot_count(&self) -> usize {
+        self.hot
+            .iter()
+            .map(|r| r.iter().filter(|&&h| h).count())
+            .sum()
     }
 }
 
@@ -768,27 +1076,84 @@ mod tests {
             }
             (s / n as f64, peak)
         };
+        let scales = [
+            RayScale {
+                azimuth_wavenumber: 10.0,
+                lnq_wavenumber: 0.0,
+                contrast: 1.0,
+                modes: 48,
+            },
+            RayScale::clumps(0.058, 2.0, 0.5, 48),
+        ];
         // Over many realisations the azimuthal mean is 1 at any range.
         let mut grand = 0.0;
         for seed in 0..40 {
-            let f = RayField::new(&mut SplitMix64::new(seed), centre, 0.058, 2.0, 1.0, 48);
+            let f = RayField::new(&mut SplitMix64::new(seed), centre, &scales);
             grand += stats(&f, 7.0, 0.0, 0.0).0;
         }
         assert!((grand / 40.0 - 1.0).abs() < 0.05, "{}", grand / 40.0);
         // One realisation, renormalised, is exactly 1 at the nodes and
         // close between them; the peaks make rays.
-        let mut f = RayField::new(&mut SplitMix64::new(9), centre, 0.058, 2.0, 1.0, 48);
-        f.normalize(2.0, 40.0, 104, 2048, |_| (0.0, 0.0));
+        let mut f = RayField::new(&mut SplitMix64::new(9), centre, &scales);
+        f.tabulate(2.0, 40.0, |_| (0.0, 0.0));
         for q in [2.0, 3.3, 7.0, 15.0, 40.0] {
             let (mean, peak) = stats(&f, q, 0.0, 0.0);
             assert!((mean - 1.0).abs() < 0.03, "q {q}: {mean}");
             assert!(peak > 3.0, "q {q}: {peak}");
         }
-        // A window much wider than the clumps averages them away.
-        let (mean, peak) = stats(&f, 7.0, 0.5, 0.5);
+        // Prominent rays are fixed in azimuth: with the clumps off, a ray
+        // seen at 3 radii is still there at 30.
+        let rays_only = RayField::new(&mut SplitMix64::new(9), centre, &scales[..1]);
+        let (mut num, mut d3, mut d30) = (0.0, 0.0, 0.0);
+        for i in 0..720 {
+            let a = -crate::math::PI + 2.0 * crate::math::PI * (i as f64 + 0.5) / 720.0;
+            let (x, y) = (
+                det::ln(rays_only.concentration(ring(a, 0.05), 3.0, 0.0, 0.0)),
+                det::ln(rays_only.concentration(ring(a, 0.05), 30.0, 0.0, 0.0)),
+            );
+            num += x * y;
+            d3 += x * x;
+            d30 += y * y;
+        }
+        assert!(num / (d3 * d30).sqrt() > 0.999);
+        // About as many prominent rays (up-crossings of the median) as the
+        // azimuthal wavenumber says, over many craters.
+        let mut crossings = 0;
+        for seed in 0..200 {
+            let r = RayField::new(&mut SplitMix64::new(seed), centre, &scales[..1]);
+            let g: Vec<f64> = (0..1440)
+                .map(|i| {
+                    let a = -crate::math::PI + 2.0 * crate::math::PI * i as f64 / 1440.0;
+                    r.raw(a, 5.0, 0.0, 0.0)
+                })
+                .collect();
+            let mut sorted = g.clone();
+            sorted.sort_by(f64::total_cmp);
+            let median = sorted[720];
+            crossings += (0..1440)
+                .filter(|&i| g[i] < median && g[(i + 1) % 1440] >= median)
+                .count();
+        }
+        let mean_rays = crossings as f64 / 200.0;
+        assert!((mean_rays - 10.0).abs() < 1.0, "{mean_rays}");
+        // A window much wider than both scales averages them away.
+        let mut w = RayField::new(&mut SplitMix64::new(9), centre, &scales);
+        w.tabulate(2.0, 40.0, |_| (1.5, 1.5));
+        let (mean, peak) = stats(&w, 7.0, 1.5, 1.5);
         assert!((mean - 1.0).abs() < 0.1 && peak < 1.5, "{mean} {peak}");
+        // Renewal depth: ∞ where secondaries are shallower than the skin,
+        // ½ (k d)^(1/3) (3 skin)^(2/3) for big ones; grows only as a cube root.
+        let fit = [0.022, 1.96, -0.14];
+        let near = renewal_depth_m(93.0, 100.0, 0.11, fit, 0.1);
+        let far = renewal_depth_m(93.0, 800.0, 0.11, fit, 0.1);
+        assert!(near > far && far > 0.1 && near < 5.0, "{near} {far}");
+        assert_eq!(renewal_depth_m(0.05, 1.0, 0.11, fit, 0.1), f64::INFINITY);
         // No contrast, no rays.
-        let flat = RayField::new(&mut SplitMix64::new(1), centre, 0.058, 2.0, 0.0, 48);
+        let flat = RayField::new(
+            &mut SplitMix64::new(1),
+            centre,
+            &[RayScale::clumps(0.058, 2.0, 0.0, 48)],
+        );
         assert_eq!(flat.concentration(ring(0.3, 0.05), 5.0, 0.0, 0.0), 1.0);
     }
 }

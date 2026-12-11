@@ -55,7 +55,7 @@ Overrides merge key by key, recursively through nested tables (e.g. `[stage_para
 - **Grid operations** ([grid/ops.rs](../crates/planet-core/src/grid/ops.rs)):
   - exact great-circle distance transform to source points, with barriers;
   - connected regions;
-  - cells within a radius, and a reusable `Footprint` that floods any connected region given by a predicate (used for ray wedges);
+  - cells within a radius, and a reusable `Footprint` that floods any connected region given by a predicate (used for crater footprints), and `flood_from` from several seeds (used for ray sectors);
   - surface gradient of a scalar field (least-squares plane per cell).
 - **Thin-plate flexure** ([processes/flexure.rs](../crates/planet-core/src/processes/flexure.rs)) for loads applied during a run, with the Kelvin function kei in `math`. Reusable for volcanoes, ice sheets and sediment later.
 - **Shaded relief for inspection:** `planet export … --relief elevation [--sun-azimuth --sun-altitude --exaggeration]` and `export_image(..., relief="elevation")` multiply any render by a hillshade (Lambertian, sun fixed in each cell's local frame; flat ground = 1; no cast shadows). Elevation-as-brightness is not a substitute for comparing with photographs.
@@ -244,15 +244,32 @@ Impacts and lava eruptions are applied together, oldest first, so younger events
 
 - The surface composition field describes a layer `surface_layer_m` (1 m) thick. The crater interior takes the excavated mix (mantle material where the cavity reaches below the crust).
 - Outside the rim, the primary deposit mixes with local ground by Oberbeck (1975)'s local mixing ratio μ = 0.0183·r^0.87, r in km (μ ≈ 1 at 100 km). Above μ = 5 it follows Petro & Pieters (2006): 0.5μ + 2.5. The source for the constants is a secondary one (MoonPIES code and its paper citing Oberbeck via Zhang et al. 2021). The surface layer takes min(1, t(1+μ)/layer) of a deposit that is only 1/(1+μ) foreign.
-- Beyond `ejecta.continuous_radii` (2 R) ejecta lands in rays out to `ray_extent` (20 R): 12 rays of random azimuth, half-width 0.04 rad, lengths 0.3–1 × extent. Inside a ray the deposit is concentrated so that its azimuthal average equals the continuous law. **The ray geometry is an assumption, not a fit.** A ray narrower than a cell covers only its share of the cell, so deposit and renewal apply to that fraction (no centre-point sampling).
+- Beyond `ejecta.continuous_radii` (2 R) the deposit is multiplied by a lognormal concentration C (`crater::RayField`), ramped in over the next 2 R. C's mean over azimuth is 1, so the continuous law's mass is kept; each crater's table is renormalised to exactly 1 at every range. It has two scales:
+  - **Prominent rays, fixed in azimuth.** Sabuwala et al. (2018) traced each ray in granular experiments back to one valley at the impactor's edge: the topography of the impact site seeds the rays (N ∝ impactor diameter / undulation wavelength). The engine does not resolve the ground at impactor scale, so `ray_count` (default 10) is **observed, not derived**: lunar craters 10 m–84 km across have 6–20 rays, mean 10.7 (Elliott et al. 2018). Contrast `ray_contrast` σ = 1 is an **assumption**.
+  - **Clumps:** the curtain breaks into clusters spaced θc = 0.058 rad (Kadono et al. 2019; independent of impact speed and grain size). In ln(range) they extend 2θc: θc is of the order of the fluctuation-to-radial velocity ratio and range ∝ v². Contrast `ray_clump_contrast` σ = 0.5 is an **assumption**.
+  - Both are Gaussian fields with Gaussian spectra (random Fourier modes). With azimuthal spectral width k, the expected number of up-crossings of the median round the crater is k (Rice), so k = `ray_count` for the rays. Kadono's spectrum exp(−c²f²) in cycles f gives k = √2·π/θc for the clumps.
+  - A cell sees the field averaged over its window: each mode is damped by a Gaussian with the variance of the cell's half-width box, and the lognormal is taken over the smoothed field with its reduced variance, so the cell mean stays 1.
+- Rays end where they stop renewing the surface, not at a set length (below). Distal ejecta is followed only where even the local peak of C renews or replaces at least `ray_min_renewal` (5%) of a cell, a cost cutoff, up to `ray_extent` (100 R).
 - Distal ejecta beyond the blanket changes composition and exposure only, not elevation.
 - Cells whose tectonic surface is younger than an impact keep their composition and exposure. Their topography is not yet masked.
 
 **Exposure ages**
 
 - `surface_exposure_ages` is a distribution per cell: the area fraction whose surface layer was last renewed in each age bin (four bins per decade from 1 Myr, plus [0, 1 Myr) and an open last bin). Labels are `lo..hi` in seconds. A distribution rather than one age, because rays and small craters renew part of a cell.
-- Renewal: crater interiors and new lava renew all of a cell. A deposit at least `reset_thickness_m` (0.1 m) thick renews the ground it reaches, a thinner one the fraction t / 0.1 m. Of that ground only the primary share 1/(1+μ) counts as fresh: the rest is churned local soil, taken to keep its maturity. So rays fade outward.
-- **These renewal rules are assumptions.** Hawke et al. (2004) argue that secondaries also expose immature local material, which would make rays brighter than this.
+- Renewal: crater interiors and new lava renew all of a cell. Everything churned is fresh, local soil included (Hawke et al. 2004; Elliott et al. 2018). In the continuous blanket, a churned thickness t(1+μ) at least `reset_thickness_m` (0.1 m, the weathered skin) renews the ground, a thinner one the fraction t(1+μ)/0.1 m.
+- Beyond it, distal ejecta renews through secondary craters (blended in over the clumping ramp). A secondary of diameter d and depth k·d spreads its cavity as a (r/R)⁻³ blanket that covers the skin out to (k·d/3·skin)^(1/3) radii, so the depth churned per area renewed is h = ½(k·d)^(1/3)(3·skin)^(2/3), and the renewed fraction is t(1+μ)·C/h. d is the largest secondary at that range, from Singer et al. (2020, Table 3): d = 0.022·D^1.96·r^(−0.14 ln D) km (lunar, ±50%); k = `secondary_depth_ratio` 0.11 (Pike & Wilhelms 1978). Secondaries shallower than the skin renew nothing. The cube root makes the result insensitive to d.
+- Secondaries land at random, so their renewed patches overlap: the renewed fraction is 1 − exp(−t(1+μ)·C/h), Poisson cover as in Elliott et al. (2018, eq. 7). The continuous sheet keeps min(1, t(1+μ)/skin).
+- So rays end where secondaries stop renewing; nothing was tuned. **Measured per ray in a level-8 run**, as Elliott et al. do (a ray is a peak of the per-azimuth reach where the renewed fraction stays ≥ 0.5; young craters alone in their exposure bin):
+
+  | Crater | Rays | Median ray | Max / median | Elliott fit 6.59·R^1.27 |
+  |---|---|---|---|---|
+  | D 31 km, 18 Myr | 10 | 208 km | 1.9 | 212 km |
+  | D 40 km, 89 Myr | 12 | 323 km | 2.5 | 293 km |
+  | D 47 km, 74 Myr | 13 | 398 km | 2.3 | 361 km |
+  | D 65 km, 247 Myr | 10 | 789 km | 1.7 | 549 km |
+
+  Median lengths are 0.98–1.44× the fit. In Elliott's own table, individual craters scatter 0.8–2.3× about it, with 6–20 rays and max/median 1.3–2.75. The checks are not fits.
+- **Renewal per churned volume is not determined by the secondary size distribution.** Integrating Elliott's criterion (cavity area excavated below the skin h) over secondaries with cumulative slope s = b/(1−β) > 3 (fragment slopes b = −3 to −5.5, Bart & Melosh 2010) gives A/V ∝ R_h^(2−s)·R_min^(s−3). R_h ≈ 0.4 m is the smallest crater that renews and R_min the smallest secondary. This ranges from ~3 m⁻¹ (R_min = R_h) to ~0.3 m⁻¹ (R_min = R_h/10) against ~1 m⁻¹ for the rule used here. The answer hinges on extrapolating the fragment distribution 2–3 decades below the 3 m boulders counted, so it supports neither a cut nor a rise, and the rule is kept.
 
 **Flood volcanism** ([lava.rs](../crates/planet-core/src/processes/surface_history/lava.rs); default on inactive bodies)
 
@@ -288,7 +305,29 @@ Impacts and lava eruptions are applied together, oldest first, so younger events
 
 **Sub-grid craters**
 
-- Those smaller than 3 cells contribute `unresolved_ejecta_thickness`, an upper bound on regolith and megaregolith because reworking is ignored. They do not mix composition laterally (see Open problems).
+- Those smaller than 3 cells contribute `unresolved_ejecta_thickness`, an upper bound on regolith and megaregolith because reworking is ignored.
+
+**Sub-grid lateral mixing** ([lateral.rs](../crates/planet-core/src/processes/surface_history/lateral.rs); `lateral_mixing`, default on)
+
+- The same craters (10 m up to the grid's smallest, one shared set of diameter bins) also move surface material sideways. Each lands primary ejecta (R/r)⁻³ out to `ray_extent` radii and replaces min(1, t(1 + μ)/L)/(1 + μ) of the layer L = `surface_layer_m`, the rule resolved craters use. Its interior is replaced by the cavity's mean. Sources are the surface layer where the crater formed (lateral only, as for resolved craters).
+- Integrated over the production function per unit N(≥1 km), this gives replacements of the layer by jump length. The expected composition then follows a linear jump process whose solution is a compound-Poisson random walk: a mixture of Gaussian smoothings over the walk's total squared length (each ring of radius Δ replaced by a Gaussian of equal second moment). Mixtures are computed by scaling and squaring on log-spaced bins that keep the mean; smoothings run on a cascade of geodesic levels (full-weighting restriction, linear interpolation, h²/4 of smoothing length² charged for each).
+- Mixing is applied in epochs (three per decade of N1, plus one ending at every eruption). Each cell receives only the flux since its surface formed, so lava mixes only after it erupts.
+- Per unit N1 on the Moon at level 7: about 5,500 replacements of a 1 m layer, about 650 of them by jumps longer than a cell. Small craters make most replacements, but the distal ejecta of craters near the grid limit reach hundreds of km.
+- **Checks, level 7, airless-moon preset:**
+
+  | | without mixing | with mixing |
+  |---|---|---|
+  | mare FeO wt% (10th/50th/90th percentile) | 14.5 / 17.6 / 20.4 | 11.7 / 15.6 / 17.5 |
+  | highland FeO wt% (median) | 6.6 | 7.4 |
+  | cells outside the Lucey calibration | 3,258 | 201 |
+
+  At level 8 (~7.6 km cells) the same seed gives mare FeO 10.4 / 15.9 / 18.0 and highland 7.0, and the profile is roughly consistent in kilometres: at matched distances the level-8 mare runs 0.3–0.7 wt% higher (e.g. 14.9 against 14.2 at ~15 km in).
+
+  Apollo mare soils hold 15–18 wt% FeO, against 18–24% in the basalts. Median FeO by distance from a mare contact (cells of ~15 km): highland 8.2 (6 cells out), 9.7 (1 out); mare 14.2 (1 in), 15.4 (3 in), 16.9 (10 in); without mixing it is flat on each side (6.9; 17.4–18.0). So there is a broad gradient on each side and a step at the contact. Li & Mustard (2000) fit mare–highland profiles with two diffusion coefficients, a steep zone of 4–5 km and a moderate, wider one. The steep zone is below the cell size, so this does not test it. At 10 cells into the mare the non-mare fraction is ~10% by FeO, against ~20% in Apollo 11/12 and Luna 16 soils 20–110 km from a contact; Huang et al. (2017) attribute part of that to ray heterogeneity at sample scale.
+- **Mare units shrink in contrast with size.** At level 7, units of 5–50 cells drop from a median of 17.6 to 13.3 wt% FeO and units of ≥ 1000 cells from 17.5 to 16.5: small units are surrounded by highland ground. This is a measured effect of the model, not checked against small lunar mare ponds.
+- **Highlands.** Far from any mare (the farthest quarter of highland cells) FeO rises only from 6.3 to 6.6 wt%; the rise to 7.4 overall comes from highland near maria. Both are above the ~4.5 wt% mode of the northern farside Feldspathic Highlands Terrane (Gillis et al. 2004, from Clementine and Lunar Prospector, matching the feldspathic lunar meteorites); the excess is in the highland material itself, before mixing.
+- **The layer thickness governs it.** With `surface_layer_m` 5 m instead of 1 m (level 6), mare FeO is 18.1 rather than 15.1 wt% (median) and highland FeO 6.0 rather than 7.6. In the linear regime the replacement rate goes as 1/L. The value comes from the resolved-crater rule; it was not set for this, and no source fixes it. Huang et al. (2017, eq. 15) give a sourced, age-dependent gardening depth from the same production function; using it would have to apply to resolved craters too.
+- **What it does not do:** it does not change the shape of mare outlines (their roughness is within the real range; see Open problems). It does not follow material dug from beneath a thin surface unit (shared with resolved craters). The Gaussian-for-ring swap puts some long-jump material nearer its source than a ring would. Highland variety is reduced by it, as expected physically, but there was little to begin with.
 
 ### 7. Space weathering and reflectance
 
@@ -443,40 +482,47 @@ The missing physics: magma density computed from the lava's composition at sourc
 
 **Earlier claim corrected.** The previous version of this document called basins "too deep" from extrapolating Pike's fit and the maximum mare fill (7.7–8.6 km) "too thick". The first is not clear: Orientale is ~8 km deep, as Pike's extrapolation gives. The second compared a single cell with basin-scale estimates. Both were replaced by the like-for-like comparisons above.
 
-**Mare soils are too iron-rich and their edges too sharp.** Apollo mare soils hold 20–35% non-mare material and 15–18 wt% FeO, against 18–24% in the basalts. That material arrives by lateral transport from craters smaller than the grid, which this model does not do. So mare cells keep the basalt's FeO (18–23 wt%), 6–8% of cells exceed the Lucey calibration (FeO ≈ 19.8%), and mare–highland contacts are a single cell wide. A sub-grid lateral-mixing term, using the unresolved-crater flux that already feeds `unresolved_ejecta_thickness`, is the physical fix.
+**Mare soils: addressed by sub-grid lateral mixing (above).** Before it, mare cells kept the basalt's FeO (18–23 wt%) and many exceeded the Lucey calibration. Now the median is 15.6 wt%, within Apollo mare soils' 15–18. The result depends on `surface_layer_m` (above).
 
 **What still looks wrong next to a full-Moon photograph** (compare the modelled reflectance without relief, not elevation shading):
 
-- Rays are straight bars of fixed angular width with hard ends, in 12-ray starbursts. Real rays taper, braid and fade. The ray geometry is the cause (an assumption, above).
-- Mare outlines are cauliflower-like and one cell sharp: fill-and-spill on cratered floors, with no sub-grid lateral mixing.
+- **Highlands are bright.** At level 8 the renewed area is 4.6% within 100 Myr, 16% within 316 Myr and 66% within 1 Gyr (exposure-bin edges at 1 Myr·10^(k/4)). Highland reflectance rose from 0.17 to a median of 0.20 (95th percentile 0.24). The renewal is spread over many craters: 46 of ≥ 30 km are younger than 1 Gyr. Ray contrast barely changes it (median 0.198 → 0.194 for σ 0.5 → 2). This is a measured open gap with no established cause. Candidates are the churned volume at range (ejecta volume and Oberbeck's μ), renewal per volume (above), and the maturation curve (τ = 670 Myr from two craters).
+- **Mare outlines: diagnosed; roughness is not the difference, texture is.** Measured on a level-7 run against a full-Moon photograph (G. H. Revera, 2010, CC BY-SA 3.0) at the same scale (232 px across, ~15 km/px, the central 0.85 of the disc, brightness flattened by a fitted quadratic, specks under 4 px removed from both):
+  - the outlines are lake shorelines: 97.7% of boundary edges have higher ground outside, i.e. they follow topographic contours at the lake level. Leaky crater rims are ruled out: boundary cells lie near pre-mare crater rims no more often than random cells (44% vs 42% for craters 3–6 cells across, 30% vs 30% for 6–12).
+  - roughness at the same scale: boundary length raw / after 2-px smoothing is 1.43 for the model against 1.72–1.90 for the photograph (mare thresholds 0.60–0.70); isolated maria of 100–3000 px have perimeter / equal-area-disc 1.0–2.1 (median 1.57) against 1.6–2.0 for the few isolated real ones. On the grid, maria of ≥100 cells have perimeters ~1.6× an equal-area disc (a synthetic disc calibrates the grid measure).
+  - satellite patches: 12 within two radii of the model's largest mare (6% of its area) against 21–24 around the real near-side complex (3–7%).
+  - the scratch renderer adds stair-steps at ~3 px per cell but does not cause the shapes (they persist at 1 px per cell and with interpolation).
+  - **what does differ:** pixel-scale albedo texture (high-pass standard deviation / mean) is 0.024 in model maria and 0.012 in model highlands, against 0.093 and 0.083 in the photograph, and tonal spread (5th–95th percentile / mean) is 0.22 and 0.13 against 0.41 and 0.49. Smooth interiors on both sides make any boundary read as cut out. The photograph's processing (gamma, stretch) is unknown, so these ratios are indicative; the factor of 4–7 is not.
 - A ~2000 km far-side basin is flooded as a perfectly round dark disc. In this seed it formed 3.71 Gyr ago; a basin that large and that young is expected ~0.1 times per Moon from the production function and chronology, so it is an unusual draw. That it floods at all comes from its stripped crust (above) and the missing KREEP terrane; South Pole–Aitken is mostly unflooded. Crust inflow and relaxation do not change it: at 3.71 Gyr the lithosphere was ~49 km thick in any defensible history, and cold-target hydrocodes leave such centres stripped.
 - Highland reflectance is nearly uniform (5–95%: 0.166–0.19). Real highlands vary with basin-ejecta composition and mafic content, which the single highland material cannot show.
 
 **Terrain diversity: what real airless bodies show that this model cannot.** Compared side by side with full-disc images of the Moon, Mercury and Dione (Saturn's moon), the model's surfaces are much simpler. Each item is general physics that is missing, not a lunar detail:
 
-- **Rays:** the model draws straight bars of fixed width with hard ends, in 12-spoke starbursts. Real rays are many fine, braided filaments with bright halos round fresh craters. They taper and fade with age and are made of secondary-crater clusters and immature ejecta. Ray geometry is an assumption in the code; ray albedo is lunar-calibrated.
+- **Rays:** rays are now ~10 prominent streaks fixed in azimuth with clumps on top, ending where secondaries stop renewing; their measured lengths and counts fall within the lunar scatter (above). Still missing: secondary craters as topography (chains, clusters, herringbone), oblique-impact asymmetry (forbidden zones, butterfly patterns), and impact-site topography setting each crater's ray count. Ray albedo is lunar-calibrated.
 - **Albedo variety:** the highlands are one material at one maturity. Real surfaces vary at every scale: basin ejecta from different depths and compositions, Mercury's low-reflectance material, bright crater floors and halos, dark-halo craters, and exogenic leading/trailing hemisphere patterns on icy moons (Dione).
-- **Contacts:** every boundary is one cell sharp. Impact gardening mixes material sideways across contacts over time; sub-grid lateral mixing is missing (above).
+- **Contacts:** sub-grid lateral mixing now gives broad compositional gradients on both sides of a contact (above); outline roughness matches the real Moon at the same scale; the missing texture is the difference (above).
 - **Tectonic landforms on one-plate bodies:** there are none. No lobate scarps from global contraction (Mercury), no wrinkle ridges on loaded plains (maria, Mercury's smooth plains), and no graben, troughs or chasmata from extension (Dione's wispy terrain, lunar rilles).
 - **Crater degradation states:** craters do not range from crisp and fresh to subdued and buried. No secondary-crater chains or clusters, and no basin sculpture (radial grooves).
 - **Plains variety:** no intercrater plains, and flood plains have one flat tone, with no flow-unit boundaries or tonal differences between units.
 - **Sub-grid texture:** at 8–17 km cells, relief below the grid is absent. Real images show texture down to the pixel.
 
-**Optics assumptions:** the exponential maturation, the mature background OMAT of 0.12, ray geometry, and the renewal rules (thickness fraction, primary share) are assumptions with the anchors given above. Reflectance is lunar-calibrated only.
+**Optics assumptions:** the exponential maturation, the mature background OMAT of 0.12, the ray count and contrasts, and the renewal-by-secondaries rule (largest secondary as representative) are assumptions or observed inputs with the anchors given above. Reflectance is lunar-calibrated only.
 
 **Lava is not in the element budget.** It adds to `crust_thickness_resurfaced` but is not taken from the mantle, and the budget stage still uses the tectonic crust.
 
 **Retention is decided at the crater centre.** A crater straddling a surface-age boundary can be kept at one grid level and dropped at another.
 
-**Surface-history performance.** The stage runs on one thread, except the flexure's interpolation. Rays (each crater's wedges out to 20 radii) roughly doubled its cost, and lava flexure (40 episodes) adds 2–6 s:
+**Surface-history performance.** Craters run in time order on one thread. Inside each crater, distal ejecta (the ray table and the per-cell updates) runs in parallel and gives the same result for any thread count. Distal ejecta now dominates the cost. A crater's secondaries renew at least 5% of a cell over hundreds of kilometres, so every crater of tens of km touches a large part of the globe. Whole `planet generate --preset airless-moon` runs on a 12-thread laptop:
 
-| Body | Level | Cells | Craters | Stage time |
+| Level | Cells | Craters | Distal cells visited | Run time |
 |---|---|---|---|---|
-| Moon | 7 | 163k | 5,033 | ~7 s |
-| Moon | 8 | 655k | 17,741 | ~20 s |
-| Moon | 9 | 2.6M | 43,155 | ~68 s |
+| 6 | 41k | 839 | 25M | ~20 s (4.6 s without distal ejecta) |
+| 7 | 163k | 5,033 | 238M | ~82 s |
+| 8 | 655k | 17,741 | 1.26G | ~330–390 s |
 
-Earth (few craters) is fast at every level. Parallelising non-overlapping craters, or batching small ones, is the obvious next step.
+Sub-grid lateral mixing (58 epochs at level 6–7) adds ~4 s at level 6 and ~4.5 s at level 7 (75 s against 70.5 s without); at level 8 the whole run took 358 s, within the run-to-run spread above.
+
+Raising `ray_min_renewal` from 0.05 to 0.1 saves 22% at level 7 and shifts reflectance by −0.0015 on average, −0.01 at the 1st percentile. A statistical treatment of the far fringe, where each crater renews only a few per cent of each cell, is the way to cut the cost further.
 
 **Memory.** A level-9 Earth run peaks at ~2.5 GB RSS and a level-9 Moon at ~3.5 GB (the flexure caches one interpolation stencil per cell, ~0.1 GB): there are many more fields than in milestone 1, and composition fields are dense slot arrays.
 
@@ -486,7 +532,7 @@ Earth (few craters) is fast at every level. Parallelising non-overlapping crater
 
 ## Validation (tests)
 
-- **Unit tests (105):**
+- **Unit tests (109):**
   - Differentiation reproduces its sources.
   - Heat constants match Ruedas.
   - The plate model reproduces GDH1.
@@ -505,7 +551,7 @@ Earth (few craters) is fast at every level. Parallelising non-overlapping crater
     - crust inflow: the cap ramps with Te; an SPA-sized basin stripped to the mantle on 40 km crust gets the 25 km cap from its collapse zone, crust volume conserved to 1e-12, nothing outside the rim changes, and a cold target gets nothing;
     - crater counts against N(≥D) within 4σ;
     - per-crater volume closure;
-    - rays carry the continuous deposit on azimuthal average, also when spread over wide cells;
+    - the ray field carries the continuous deposit on azimuthal average (over seeds, and exactly per tabulated row), keeps prominent rays at one azimuth from 3 to 30 radii, has ~10 rays on average for `ray_count` 10, and is averaged away by cells much wider than both scales; renewal depth by secondaries;
     - magma level uniform under Airy isostasy and higher over a mantle plug;
     - lava volume conserved, lakes level, cap respected;
     - disc smoothing for dikes keeps constants, nearly keeps a degree-1 field, and averages a 20 km hole mostly away while roughly keeping its integral;
@@ -514,6 +560,7 @@ Earth (few craters) is fast at every level. Parallelising non-overlapping crater
     - the compressible column height matches P/(ρg) for constant density and the exact logarithm for linear compressibility, its inverse round-trips, and with constant density the level equals the closed-form hydrostatic level;
     - flow units: on flat ground a unit covers V/D around its vent; on a slope it runs downhill (reach along the slope > 2× across), never climbs or rises above its vent's surface, ponds deeper than one sheet in a bowl with volume conserved, and respects the magma-level cap;
     - weighted vent draws; exposure bin labels round-trip.
+    - lateral mixing: the small-crater kernel lands each crater's ejecta volume in its blanket (to 1e-3) and has a long-jump tail; the compound-Poisson mixture keeps mass and the mean total squared jump length, and reduces to the first-order expansion for small rates; the smoothing cascade keeps constants and positivity, keeps a point's mass within 2% and gives the heat kernel's mean chord² on the sphere within 8% on the fine grid and one and two levels coarser; the whole mixture matches a Monte Carlo of the jump walk across a hemisphere step within 0.03.
   - Space weathering: the Lucey inversion round-trips; maria darker than highlands; high-Ti bluer; beyond-calibration FeO is clamped and flagged.
   - Surface gradient of a linear field; hillshade (flat = 1, sun-facing > 1, self-shadowed = 0).
   - Nested `stage_params` merge keeps sibling keys.

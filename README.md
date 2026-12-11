@@ -167,7 +167,7 @@ UPDATE_GOLDEN=1 cargo test -p planet-core --test world golden
   - craters follow the Neukum production function and each surface's age;
   - each crater conserves volume; excavation thins the crust under basins;
   - protobasins, peak-ring and multi-ring basins, with sourced ring spacing and basin depths;
-  - ejecta mixes with local ground (Oberbeck) and lands in rays beyond 2 radii;
+  - ejecta mixes with local ground (Oberbeck) and beyond 2 radii lands in ~10 prominent rays fixed in azimuth plus finer clumps (Kadono); rays end where their secondary craters stop renewing the surface;
   - flood lava erupts where a hydrostatic magma column reaches the surface (favouring thinned basins), then fills and spills; its weight bends the lithosphere (thin-plate flexure with a time-varying elastic thickness);
   - per-cell exposure-age distributions; crater and eruption catalogues.
 - **Space weathering:** optical maturity and 415/750/950 nm reflectance from FeO, TiO₂ and exposure (Lucey 2000; lunar-calibrated, airless bodies only).
@@ -200,13 +200,13 @@ UPDATE_GOLDEN=1 cargo test -p planet-core --test world golden
   - Mars lacks a Tharsis-scale rise;
   - maria cover 13% of the surface rather than 16–17%; their ~2 km mean thickness sits between published GRAIL-era estimates (0.74 km; ≥1.5 km), and basin-centre fill matches;
   - basins over 1200 km keep little crust at the centre (South Pole–Aitken keeps ~40%); crust inflow during collapse is modelled but, like relaxation, needs a hot early lithosphere that the default history lacks;
-  - mare soils keep basalt FeO (no sub-grid lateral mixing), so maria are uniform with one-cell edges;
+  - sub-grid lateral mixing brings mare soil FeO to Apollo-like values and grades contacts, but depends on the assumed 1 m surface layer, follows only surface material, and does not change mare outlines; measured against a full-Moon photo at the same scale, outline roughness is within the real range but albedo texture at the pixel scale is 4–7× too low;
   - the crust holds no U or Th, because no accessory minerals are modelled.
 - **Missing parts:**
   - no metamorphic rocks: gneiss and schist have no verified modal data yet;
   - no gravity scaling of crater sizes between bodies;
   - basin relaxation is an option, off by default: the sources place it before the modelled crater record, and its amount is an assumption; no oblique impacts or secondary chains;
-  - ray geometry and the maturation curve are labelled assumptions, and rays look like straight spokes;
+  - the ray count is an observed lunar input (the engine does not resolve the impact site that seeds rays), ray contrasts and the maturation curve are labelled assumptions, and secondary craters are not yet topography; measured ray counts and lengths fall within the lunar scatter, but the highlands are brighter (fresher) than expected, cause not yet established;
   - next to real airless bodies (Moon, Mercury, Dione) the surfaces lack variety: no tectonic landforms on one-plate bodies (lobate scarps, wrinkle ridges, graben), no range of crater degradation, no secondary chains, uniform highland albedo, single-tone lava plains (see "Terrain diversity" in [docs/milestone2.md](docs/milestone2.md#open-problems));
   - flood lava's look depends mostly on an assumed magma density and an unsourced batch size: with dike-sized batches it lace-fills small craters or spreads over the whole thin-crust side. An enriched (KREEP-like) terrane, finite-volume flows, dike vents and magma density computed from the lava's composition (validated against lunar glass sink/float experiments) exist as options. With the computed density the hydrostatic head is positive almost everywhere, so it no longer selects eruption sites: a dike penetration criterion and thermal evolution are missing. Eruption timing and elastic thickness are prescribed lunar tables (the rate table puts half the lava after 3.0 Ga, which is wrong), so the Moon's near/far mare contrast and age pattern are not reproduced. See the gap list in [docs/milestone2.md](docs/milestone2.md#open-problems).
 - **Performance:**

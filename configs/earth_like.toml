@@ -227,11 +227,25 @@ mixing_cap = [
 mixing_coefficient = 0.0183
 mixing_exponent = 0.87
 mixing_range_unit_m = 1000.0
-ray_count = 12
-ray_extent = 20.0
-ray_half_width_rad = 0.04
-ray_min_length_fraction = 0.3
+ray_clump_angle_rad = 0.058
+ray_clump_contrast = 0.5
+ray_clump_range_ratio = 2.0
+ray_contrast = 1.0
+ray_count = 10.0
+ray_extent = 100.0
+ray_min_renewal = 0.05
+ray_modes = 48
 reset_thickness_m = 0.1
+secondary_depth_ratio = 0.11
+secondary_size_fit = [
+    0.022,
+    1.96,
+    -0.14,
+]
+
+[stage.params.lateral_mixing]
+enabled = true
+epochs_per_decade = 3.0
 
 [stage.params.lithosphere]
 elastic_thickness_table = [
