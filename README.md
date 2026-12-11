@@ -200,7 +200,7 @@ UPDATE_GOLDEN=1 cargo test -p planet-core --test world golden
   - Mars lacks a Tharsis-scale rise;
   - maria cover 13% of the surface rather than 16–17%; their ~2 km mean thickness sits between published GRAIL-era estimates (0.74 km; ≥1.5 km), and basin-centre fill matches;
   - basins over 1200 km keep little crust at the centre (South Pole–Aitken keeps ~40%); crust inflow during collapse is modelled but, like relaxation, needs a hot early lithosphere that the default history lacks;
-  - sub-grid lateral mixing brings mare soil FeO to Apollo-like values and grades contacts, but depends on the assumed 1 m surface layer, follows only surface material, and does not change mare outlines; measured against a full-Moon photo at the same scale, outline roughness is within the real range but albedo texture at the pixel scale is 4–7× too low;
+  - sub-grid lateral mixing brings mare soil FeO to Apollo-like values and grades contacts, but depends on the assumed 1 m surface layer, follows only surface material, and does not change mare outlines; measured against a full-Moon photo at the same scale, outlines are no rougher, more fragmented or sharper than real, but albedo texture is 2–5× too low at every scale from 15 to 250 km and mare/highland contrast is too low;
   - the crust holds no U or Th, because no accessory minerals are modelled.
 - **Missing parts:**
   - no metamorphic rocks: gneiss and schist have no verified modal data yet;
