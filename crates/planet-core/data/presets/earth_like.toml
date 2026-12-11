@@ -8,6 +8,9 @@ radius_m = 6.371e6
 mass_kg = 5.9722e24
 rotation_period_s = 86164.0905
 axial_tilt_deg = 23.44
+# Age of the Earth, 4.54 Gyr; Bond albedo 0.306 (NASA Earth fact sheet).
+age_s = 1.4327e17
+bond_albedo = 0.306
 
 [orbit]
 orbital_period_s = 3.15581498e7
@@ -18,3 +21,15 @@ stellar_flux_w_m2 = 1361.0
 
 [grid]
 target_spacing_m = 50000.0
+
+[composition]
+reference = "earth"
+
+[hydrosphere]
+# Ocean volume 1.332e9 km³ (Charette & Smith 2010) spread over 5.10e14 m².
+water_gel_m = 2610.0
+
+[atmosphere]
+surface_pressure_pa = 101325.0
+# Mean surface temperature ≈ 288 K against an equilibrium temperature ≈ 255 K.
+greenhouse_k = 33.0

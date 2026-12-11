@@ -2,7 +2,7 @@
 
 The goal is a general-purpose engine that simulates whole planets: their shape, terrain, rocks, minerals and elements, and later tectonics, erosion, climate, the subsurface and weather. Many different consumers will build on it, including games, RL environments, robotics simulators, education tools and command-line use. The design is in [docs/approach.md](docs/approach.md).
 
-**Status: milestone 1 (foundation) is done.** The infrastructure works: grid, fields, materials, pipeline, storage, CLI and Python bindings. The terrain it produces is a **placeholder**: fractal noise plus rock types assigned from elevation. No physical process (tectonics, erosion, climate) exists yet; those start in milestone 2. See [What is and isn't ready](#what-is-and-isnt-ready).
+**Status: milestone 2 (planet formation, tectonics v1, surface history) is implemented but not yet committed; milestone 1 (foundation) is done.** A planet now goes from bulk composition through core formation, a tectonic regime, a crust, isostatic topography, lithology and a surface history (impacts and flood lava, in time order) to space weathering, an ocean and an element budget. Earth-, Mars- and Moon-like presets land in the right regimes and roughly the right ranges. There is no erosion, climate or sediment yet (milestones 3–4), and Earth's continents stand about 1 km too high. See [What is and isn't ready](#what-is-and-isnt-ready) and [docs/milestone2.md](docs/milestone2.md).
 
 ## Quick start
 
@@ -35,6 +35,12 @@ target/release/planet export worlds/earth --field elevation --projection globe -
 ```bash
 target/release/planet export worlds/earth --field surface_minerals --element Fe --out out/iron.png
 ```
+
+```bash
+target/release/planet generate --preset airless-moon --out worlds/moon --overwrite
+```
+
+Planet-wide values (core mass fraction, element budgets, the plate table, the crater catalogue, diagnostics) are fields too: `planet info` lists them, and Python returns them as numbers, dicts and tables.
 
 Other commands:
 
@@ -105,10 +111,12 @@ Worlds are therefore self-contained and reproducible. Saving is atomic, and `--o
 | `…/src/field.rs`, `units.rs` | Typed fields (scalar, tangent vector, categorical, sparse composition) and SI dimension checking. |
 | `…/src/material` | Elements → minerals (parsed chemical formulas) → materials; the database is validated and content-hashed, and can be extended with TOML overlays. |
 | `…/src/process.rs`, `pipeline.rs` | `Process` trait and registry; pipeline with dependency ordering, content-hash caching, output validation and conservation checks. |
-| `…/src/processes` | Built-in processes: conservative diffusion (real), plus noise terrain and lithology (both placeholders). |
+| `…/src/processes` | Built-in processes. Default pipeline: differentiation, tectonic regime, tectonics, isostasy, crust lithology, surface history, space weathering, ocean, crust budget. Also conservative diffusion, and the milestone 1 placeholders (noise terrain, lithology by elevation), which are still registered but not used by default. |
+| `…/src/composition.rs`, `physics.rs` | Reference bulk compositions and metal/silicate partitioning; physical constants and radiogenic heat. |
+| `…/src/grid/ops.rs` | Distance transforms, connected regions, cells within a radius. |
 | `…/src/store.rs`, `world.rs` | Zarr v3 storage; the `World` API. |
 | `…/src/export.rs` | Map and globe rendering for inspection. |
-| `…/data` | Built-in material database and planet presets (TOML). |
+| `…/data` | Built-in material database, reference compositions (with the script that derives them from the cited tables) and planet presets (TOML). |
 | [crates/planet-cli](crates/planet-cli) | The `planet` command. |
 | [crates/planet-py](crates/planet-py) | Python bindings (`planetsim`). |
 
@@ -130,7 +138,9 @@ The Rust tests cover:
 - pipeline ordering, caching, NaN detection and conservation;
 - save/open round trips;
 - bit-identical output across thread counts;
-- pinned golden checksums in [tests/golden](crates/planet-core/tests/golden).
+- pinned golden checksums in [tests/golden](crates/planet-core/tests/golden);
+- physics against sources: compositions, heat production, the GDH1 ocean-depth curve, regime choices, the Neukum crater production function, crater volume conservation, lava volume and hydrostatic level, the Lucey reflectance inversion;
+- the presets against Earth, Mars and the Moon, and stability across grid levels ([tests/presets.rs](crates/planet-core/tests/presets.rs)).
 
 If output changes on purpose, regenerate the golden file with:
 
@@ -140,12 +150,39 @@ UPDATE_GOLDEN=1 cargo test -p planet-core --test world golden
 
 ## What is and isn't ready
 
+**Ready (milestone 2), with the limits in [docs/milestone2.md](docs/milestone2.md):**
+
+- **Composition and interior:**
+  - bulk composition from Earth, Mars or Moon reference data, or explicit;
+  - core formation with per-element partitioning and an exact element budget;
+  - radiogenic heat.
+- **Tectonic regime** (mobile lid, stagnant lid, inactive, ice shell) from heat flow and water; it can be overridden.
+- **Tectonics, a snapshot:**
+  - plates, boundaries, continents, ocean crust ages;
+  - arcs, trenches, collisions, rifts, hotspots;
+  - one-plate bodies with dichotomies and volcanic provinces.
+- **Topography:** isostasy with plate cooling (checked against GDH1) and flexure; sea level from a water inventory.
+- **Lithology:** surface bedrock and whole-crust compositions; a crust/mantle element budget.
+- **Surface history (impacts and lava, in time order):**
+  - craters follow the Neukum production function and each surface's age;
+  - each crater conserves volume; excavation thins the crust under basins;
+  - protobasins, peak-ring and multi-ring basins, with sourced ring spacing and basin depths;
+  - ejecta mixes with local ground (Oberbeck) and lands in rays beyond 2 radii;
+  - flood lava erupts where a hydrostatic magma column reaches the surface (favouring thinned basins), then fills and spills; its weight bends the lithosphere (thin-plate flexure with a time-varying elastic thickness);
+  - per-cell exposure-age distributions; crater and eruption catalogues.
+- **Space weathering:** optical maturity and 415/750/950 nm reflectance from FeO, TiO₂ and exposure (Lucey 2000; lunar-calibrated, airless bodies only).
+- **Shaded relief** for any exported image (`--relief elevation`).
+- **Infrastructure:**
+  - planet-wide value fields;
+  - per-stage parameter overrides (`[stage_params.<stage>]`);
+  - a 10–17× faster grid build.
+
 **Ready (milestone 1):**
 
 - **Geodesic grid** at levels 0–12. Level 8 is ~655k cells (~28 km spacing on Earth); level 9 is ~2.6M cells (~14 km).
 - **Typed fields** with units, plus sparse mineral composition per cell.
 - **Material database:**
-  - 43 elements, 36 minerals and 12 rock/regolith/ice materials;
+  - 43 elements, 46 minerals and 18 rock/regolith/ice materials;
   - element fractions derived from chemical formulas;
   - user overlays without recompiling.
 - **Pipeline:**
@@ -157,10 +194,28 @@ UPDATE_GOLDEN=1 cargo test -p planet-core --test world golden
 
 **Not ready:**
 
-- **No physical terrain yet.** `core.test_noise` and `core.test_lithology` are placeholders kept so the pipeline has something to run. Tectonics, erosion, climate, the subsurface, caves and weather are milestones 2–9.
+- **No erosion, sediment, climate or weather.** Landscapes are tectonic and impact relief only. Crater retention on Earth-like bodies is a 100 Myr stand-in for erosion. Erosion, climate, the subsurface, caves and weather are milestones 3–9.
+- **Known calibration errors:**
+  - Earth-like continents stand ~1 km too high, and land covers ~36% instead of 29%;
+  - Mars lacks a Tharsis-scale rise;
+  - maria cover 13% of the surface rather than 16–17%; their ~2 km mean thickness sits between published GRAIL-era estimates (0.74 km; ≥1.5 km), and basin-centre fill matches;
+  - basins over 1200 km keep little crust at the centre (South Pole–Aitken keeps ~40%); crust inflow during collapse is modelled but, like relaxation, needs a hot early lithosphere that the default history lacks;
+  - mare soils keep basalt FeO (no sub-grid lateral mixing), so maria are uniform with one-cell edges;
+  - the crust holds no U or Th, because no accessory minerals are modelled.
+- **Missing parts:**
+  - no metamorphic rocks: gneiss and schist have no verified modal data yet;
+  - no gravity scaling of crater sizes between bodies;
+  - basin relaxation is an option, off by default: the sources place it before the modelled crater record, and its amount is an assumption; no oblique impacts or secondary chains;
+  - ray geometry and the maturation curve are labelled assumptions, and rays look like straight spokes;
+  - next to real airless bodies (Moon, Mercury, Dione) the surfaces lack variety: no tectonic landforms on one-plate bodies (lobate scarps, wrinkle ridges, graben), no range of crater degradation, no secondary chains, uniform highland albedo, single-tone lava plains (see "Terrain diversity" in [docs/milestone2.md](docs/milestone2.md#open-problems));
+  - flood lava's look depends mostly on an assumed magma density and an unsourced batch size: with dike-sized batches it lace-fills small craters or spreads over the whole thin-crust side. An enriched (KREEP-like) terrane, finite-volume flows, dike vents and magma density computed from the lava's composition (validated against lunar glass sink/float experiments) exist as options. With the computed density the hydrostatic head is positive almost everywhere, so it no longer selects eruption sites: a dike penetration criterion and thermal evolution are missing. Eruption timing and elastic thickness are prescribed lunar tables (the rate table puts half the lava after 3.0 Ga, which is wrong), so the Moon's near/far mare contrast and age pattern are not reproduced. See the gap list in [docs/milestone2.md](docs/milestone2.md#open-problems).
+- **Performance:**
+  - the surface-history stage is mostly serial (Moon: ~20 s at level 8, ~68 s at level 9);
+  - a level-9 run peaks at ~2.5–3.5 GB RSS.
 - **Regional and local detail.** There is no regional refinement and no `WorldQuery` region API yet: the only resolution is the global grid.
 - **Not built:** the C ABI crate, the viewer app, a cube-sphere grid, and GPU execution.
-- **Grid build performance and memory.** The grid is built single-threaded: level 9 takes ~4.5 s and the whole level-9 run peaks at ~1.65 GB RSS. Level 10 or higher needs optimization before it is practical.
 - **Cross-platform bit-exactness is designed for but unverified.** All transcendental math goes through `libm` and the reductions are fixed-order, but output has only been compared on one machine (macOS arm64). CI on Linux and x86-64 should check it against the golden file.
-- **Material property values** (densities, hardness, modal mineralogy of rocks) are representative textbook-level values. Review them before any scientific use.
+- **Some values need review before scientific use:**
+  - material property values (densities, hardness, modal mineralogy) are representative textbook-level values; the rocks added in milestone 2 cite their sources;
+  - the ocean-cooling diffusivity uses a heat capacity I have not verified against the GDH1 paper.
 - **No license** has been chosen yet; see [docs/approach.md](docs/approach.md) §17.

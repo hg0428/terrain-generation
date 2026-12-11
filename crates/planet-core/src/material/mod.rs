@@ -10,6 +10,7 @@
 //! files on disk; users can add overlay directories with more entries.
 
 pub mod formula;
+pub mod melt;
 
 use crate::field::CompositionField;
 use formula::{Stoichiometry, parse_formula};
@@ -158,13 +159,19 @@ struct MaterialsFile {
 #[derive(Debug, thiserror::Error)]
 pub enum MaterialError {
     #[error("{source_name}: {message}")]
-    Parse { source_name: String, message: String },
+    Parse {
+        source_name: String,
+        message: String,
+    },
     #[error("{source_name}: schema_version {found} is not supported (expected {SCHEMA_VERSION})")]
     Schema { source_name: String, found: u32 },
     #[error("{0}")]
     Invalid(String),
     #[error("i/o error reading {path}: {source}")]
-    Io { path: String, source: std::io::Error },
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
 }
 
 /// Raw definitions before validation and derivation.
@@ -191,8 +198,13 @@ pub struct MaterialDatabase {
 impl MaterialDatabase {
     /// The default database embedded in the library.
     pub fn builtin() -> Self {
-        Self::from_sources(&[("builtin", BUILTIN_ELEMENTS, BUILTIN_MINERALS, BUILTIN_MATERIALS)])
-            .expect("the embedded material database must be valid (covered by tests)")
+        Self::from_sources(&[(
+            "builtin",
+            BUILTIN_ELEMENTS,
+            BUILTIN_MINERALS,
+            BUILTIN_MATERIALS,
+        )])
+        .expect("the embedded material database must be valid (covered by tests)")
     }
 
     /// The default database plus overlay directories (applied in order). Each
@@ -205,15 +217,27 @@ impl MaterialDatabase {
             let read = |name: &str| -> Result<String, MaterialError> {
                 let p = dir.join(name);
                 if p.exists() {
-                    std::fs::read_to_string(&p).map_err(|e| MaterialError::Io { path: p.display().to_string(), source: e })
+                    std::fs::read_to_string(&p).map_err(|e| MaterialError::Io {
+                        path: p.display().to_string(),
+                        source: e,
+                    })
                 } else {
                     Ok(format!("schema_version = {SCHEMA_VERSION}\n"))
                 }
             };
-            texts.push((dir.display().to_string(), read("elements.toml")?, read("minerals.toml")?, read("materials.toml")?));
+            texts.push((
+                dir.display().to_string(),
+                read("elements.toml")?,
+                read("minerals.toml")?,
+                read("materials.toml")?,
+            ));
         }
-        let mut sources: Vec<(&str, &str, &str, &str)> =
-            vec![("builtin", BUILTIN_ELEMENTS, BUILTIN_MINERALS, BUILTIN_MATERIALS)];
+        let mut sources: Vec<(&str, &str, &str, &str)> = vec![(
+            "builtin",
+            BUILTIN_ELEMENTS,
+            BUILTIN_MINERALS,
+            BUILTIN_MATERIALS,
+        )];
         for t in &texts {
             sources.push((&t.0, &t.1, &t.2, &t.3));
         }
@@ -228,14 +252,42 @@ impl MaterialDatabase {
             let ef: ElementsFile = parse_toml(&format!("{name}/elements.toml"), el)?;
             let mf: MineralsFile = parse_toml(&format!("{name}/minerals.toml"), mi)?;
             let af: MaterialsFile = parse_toml(&format!("{name}/materials.toml"), ma)?;
-            for (file, v) in [("elements", ef.schema_version), ("minerals", mf.schema_version), ("materials", af.schema_version)] {
+            for (file, v) in [
+                ("elements", ef.schema_version),
+                ("minerals", mf.schema_version),
+                ("materials", af.schema_version),
+            ] {
                 if v != SCHEMA_VERSION {
-                    return Err(MaterialError::Schema { source_name: format!("{name}/{file}.toml"), found: v });
+                    return Err(MaterialError::Schema {
+                        source_name: format!("{name}/{file}.toml"),
+                        found: v,
+                    });
                 }
             }
-            overlay(&mut defs.elements, ef.element, |e| e.symbol.clone(), |e| e.replace, name, "element")?;
-            overlay(&mut defs.minerals, mf.mineral, |m| m.id.clone(), |m| m.replace, name, "mineral")?;
-            overlay(&mut defs.materials, af.material, |m| m.id.clone(), |m| m.replace, name, "material")?;
+            overlay(
+                &mut defs.elements,
+                ef.element,
+                |e| e.symbol.clone(),
+                |e| e.replace,
+                name,
+                "element",
+            )?;
+            overlay(
+                &mut defs.minerals,
+                mf.mineral,
+                |m| m.id.clone(),
+                |m| m.replace,
+                name,
+                "mineral",
+            )?;
+            overlay(
+                &mut defs.materials,
+                af.material,
+                |m| m.id.clone(),
+                |m| m.replace,
+                name,
+                "material",
+            )?;
         }
         // `replace` only matters while merging; the merged database has no overlays.
         defs.elements.iter_mut().for_each(|e| e.replace = false);
@@ -252,13 +304,19 @@ impl MaterialDatabase {
         let mut numbers = HashMap::new();
         for (i, e) in defs.elements.iter().enumerate() {
             if !is_valid_symbol(&e.symbol) {
-                return invalid(format!("element symbol '{}' is not a valid chemical symbol", e.symbol));
+                return invalid(format!(
+                    "element symbol '{}' is not a valid chemical symbol",
+                    e.symbol
+                ));
             }
             if !(e.standard_atomic_weight > 0.0 && e.standard_atomic_weight.is_finite()) {
                 return invalid(format!("element {} has invalid atomic weight", e.symbol));
             }
             if let Some(other) = numbers.insert(e.atomic_number, e.symbol.clone()) {
-                return invalid(format!("atomic number {} used by both {} and {}", e.atomic_number, other, e.symbol));
+                return invalid(format!(
+                    "atomic number {} used by both {} and {}",
+                    e.atomic_number, other, e.symbol
+                ));
             }
             element_index.insert(e.symbol.clone(), i);
         }
@@ -270,7 +328,8 @@ impl MaterialDatabase {
             if !is_valid_id(&d.id) {
                 return invalid(format!("mineral id '{}' must be snake_case ASCII", d.id));
             }
-            let stoich = parse_formula(&d.formula).map_err(|e| MaterialError::Invalid(format!("mineral {}: {e}", d.id)))?;
+            let stoich = parse_formula(&d.formula)
+                .map_err(|e| MaterialError::Invalid(format!("mineral {}: {e}", d.id)))?;
             let mut molar = 0.0;
             for (sym, n) in &stoich {
                 let Some(&ei) = element_index.get(sym) else {
@@ -280,18 +339,31 @@ impl MaterialDatabase {
             }
             let fractions = stoich
                 .iter()
-                .map(|(sym, n)| (sym.clone(), n * defs.elements[element_index[sym]].molar_mass_kg_per_mol() / molar))
+                .map(|(sym, n)| {
+                    (
+                        sym.clone(),
+                        n * defs.elements[element_index[sym]].molar_mass_kg_per_mol() / molar,
+                    )
+                })
                 .collect();
             if !(d.density_kg_m3 > 0.0 && d.density_kg_m3.is_finite()) {
                 return invalid(format!("mineral {} has invalid density", d.id));
             }
             if let Some([lo, hi]) = d.mohs_hardness {
                 if !(1.0..=10.0).contains(&lo) || !(1.0..=10.0).contains(&hi) || lo > hi {
-                    return invalid(format!("mineral {} has invalid Mohs range [{lo}, {hi}]", d.id));
+                    return invalid(format!(
+                        "mineral {} has invalid Mohs range [{lo}, {hi}]",
+                        d.id
+                    ));
                 }
             }
             mineral_index.insert(d.id.clone(), i);
-            minerals.push(Mineral { def: d, stoichiometry: stoich, molar_mass_kg_per_mol: molar, element_mass_fractions: fractions });
+            minerals.push(Mineral {
+                def: d,
+                stoichiometry: stoich,
+                molar_mass_kg_per_mol: molar,
+                element_mass_fractions: fractions,
+            });
         }
 
         // Materials.
@@ -302,7 +374,10 @@ impl MaterialDatabase {
                 return invalid(format!("material id '{}' must be snake_case ASCII", d.id));
             }
             if !(0.0..1.0).contains(&d.porosity) {
-                return invalid(format!("material {} porosity {} outside [0, 1)", d.id, d.porosity));
+                return invalid(format!(
+                    "material {} porosity {} outside [0, 1)",
+                    d.id, d.porosity
+                ));
             }
             if d.minerals.is_empty() {
                 return invalid(format!("material {} has no minerals", d.id));
@@ -312,10 +387,16 @@ impl MaterialDatabase {
             let mut elements: BTreeMap<String, f64> = BTreeMap::new();
             for (mid, &w) in &d.minerals {
                 let Some(&mi) = mineral_index.get(mid) else {
-                    return invalid(format!("material {} references unknown mineral '{}'", d.id, mid));
+                    return invalid(format!(
+                        "material {} references unknown mineral '{}'",
+                        d.id, mid
+                    ));
                 };
                 if !(w > 0.0 && w <= 1.0) {
-                    return invalid(format!("material {}: fraction of {} must be in (0, 1]", d.id, mid));
+                    return invalid(format!(
+                        "material {}: fraction of {} must be in (0, 1]",
+                        d.id, mid
+                    ));
                 }
                 total += w;
                 let m = &minerals[mi];
@@ -325,19 +406,39 @@ impl MaterialDatabase {
                 }
             }
             if (total - 1.0).abs() > 1e-6 {
-                return invalid(format!("material {}: mineral fractions sum to {total}, not 1", d.id));
+                return invalid(format!(
+                    "material {}: mineral fractions sum to {total}, not 1",
+                    d.id
+                ));
             }
             let grain = 1.0 / inv_density;
             let bulk = grain * (1.0 - d.porosity);
             material_index.insert(d.id.clone(), i);
-            materials.push(Material { def: d, grain_density_kg_m3: grain, bulk_density_kg_m3: bulk, element_mass_fractions: elements });
+            materials.push(Material {
+                def: d,
+                grain_density_kg_m3: grain,
+                bulk_density_kg_m3: bulk,
+                element_mass_fractions: elements,
+            });
         }
 
         let mut h = blake3::Hasher::new();
         h.update(b"planet-engine/materials/v1");
-        h.update(serde_json::to_string(&defs.elements).expect("serializable").as_bytes());
-        h.update(serde_json::to_string(&minerals).expect("serializable").as_bytes());
-        h.update(serde_json::to_string(&materials).expect("serializable").as_bytes());
+        h.update(
+            serde_json::to_string(&defs.elements)
+                .expect("serializable")
+                .as_bytes(),
+        );
+        h.update(
+            serde_json::to_string(&minerals)
+                .expect("serializable")
+                .as_bytes(),
+        );
+        h.update(
+            serde_json::to_string(&materials)
+                .expect("serializable")
+                .as_bytes(),
+        );
 
         Ok(Self {
             elements: defs.elements,
@@ -393,23 +494,39 @@ impl MaterialDatabase {
             schema_version: u32,
             material: Vec<&'a MaterialDef>,
         }
-        let e = toml::to_string(&E { schema_version: SCHEMA_VERSION, element: &self.elements }).expect("serializable");
-        let mi = toml::to_string(&Mi { schema_version: SCHEMA_VERSION, mineral: self.minerals.iter().map(|m| &m.def).collect() })
-            .expect("serializable");
-        let ma = toml::to_string(&Ma { schema_version: SCHEMA_VERSION, material: self.materials.iter().map(|m| &m.def).collect() })
-            .expect("serializable");
+        let e = toml::to_string(&E {
+            schema_version: SCHEMA_VERSION,
+            element: &self.elements,
+        })
+        .expect("serializable");
+        let mi = toml::to_string(&Mi {
+            schema_version: SCHEMA_VERSION,
+            mineral: self.minerals.iter().map(|m| &m.def).collect(),
+        })
+        .expect("serializable");
+        let ma = toml::to_string(&Ma {
+            schema_version: SCHEMA_VERSION,
+            material: self.materials.iter().map(|m| &m.def).collect(),
+        })
+        .expect("serializable");
         (e, mi, ma)
     }
 
     /// Element mass fractions of one cell of a mineral composition field.
     /// Components not found in the database are reported as an error.
-    pub fn cell_element_fractions(&self, comp: &CompositionField, cell: usize) -> Result<BTreeMap<String, f64>, MaterialError> {
+    pub fn cell_element_fractions(
+        &self,
+        comp: &CompositionField,
+        cell: usize,
+    ) -> Result<BTreeMap<String, f64>, MaterialError> {
         let mut out = BTreeMap::new();
         for (id, w) in comp.cell(cell) {
             let name = &comp.legend[id as usize];
-            let m = self
-                .mineral(name)
-                .ok_or_else(|| MaterialError::Invalid(format!("composition component '{name}' is not a known mineral")))?;
+            let m = self.mineral(name).ok_or_else(|| {
+                MaterialError::Invalid(format!(
+                    "composition component '{name}' is not a known mineral"
+                ))
+            })?;
             for (sym, f) in &m.element_mass_fractions {
                 *out.entry(sym.clone()).or_insert(0.0) += w * f;
             }
@@ -418,9 +535,15 @@ impl MaterialDatabase {
     }
 
     /// Mass fraction of one element in every cell of a mineral composition field.
-    pub fn element_fraction_field(&self, comp: &CompositionField, symbol: &str) -> Result<Vec<f64>, MaterialError> {
+    pub fn element_fraction_field(
+        &self,
+        comp: &CompositionField,
+        symbol: &str,
+    ) -> Result<Vec<f64>, MaterialError> {
         if self.element(symbol).is_none() {
-            return Err(MaterialError::Invalid(format!("unknown element '{symbol}'")));
+            return Err(MaterialError::Invalid(format!(
+                "unknown element '{symbol}'"
+            )));
         }
         // Per-legend-entry fraction of the element, computed once.
         let per_component: Vec<f64> = comp
@@ -429,17 +552,31 @@ impl MaterialDatabase {
             .map(|name| {
                 self.mineral(name)
                     .map(|m| m.element_mass_fractions.get(symbol).copied().unwrap_or(0.0))
-                    .ok_or_else(|| MaterialError::Invalid(format!("composition component '{name}' is not a known mineral")))
+                    .ok_or_else(|| {
+                        MaterialError::Invalid(format!(
+                            "composition component '{name}' is not a known mineral"
+                        ))
+                    })
             })
             .collect::<Result<_, _>>()?;
         Ok((0..comp.cell_count())
-            .map(|c| comp.cell(c).map(|(id, w)| w * per_component[id as usize]).sum())
+            .map(|c| {
+                comp.cell(c)
+                    .map(|(id, w)| w * per_component[id as usize])
+                    .sum()
+            })
             .collect())
     }
 }
 
-fn parse_toml<T: for<'de> Deserialize<'de>>(source_name: &str, text: &str) -> Result<T, MaterialError> {
-    toml::from_str(text).map_err(|e| MaterialError::Parse { source_name: source_name.to_string(), message: e.to_string() })
+fn parse_toml<T: for<'de> Deserialize<'de>>(
+    source_name: &str,
+    text: &str,
+) -> Result<T, MaterialError> {
+    toml::from_str(text).map_err(|e| MaterialError::Parse {
+        source_name: source_name.to_string(),
+        message: e.to_string(),
+    })
 }
 
 fn overlay<T>(
@@ -460,7 +597,9 @@ fn overlay<T>(
                 )));
             }
             None if replace(&item) => {
-                return Err(MaterialError::Invalid(format!("{source}: {what} '{k}' has `replace = true` but nothing to replace")));
+                return Err(MaterialError::Invalid(format!(
+                    "{source}: {what} '{k}' has `replace = true` but nothing to replace"
+                )));
             }
             None => base.push(item),
         }
@@ -470,12 +609,15 @@ fn overlay<T>(
 
 fn is_valid_symbol(s: &str) -> bool {
     let mut c = s.chars();
-    matches!(c.next(), Some(f) if f.is_ascii_uppercase()) && c.all(|x| x.is_ascii_lowercase()) && s.len() <= 3
+    matches!(c.next(), Some(f) if f.is_ascii_uppercase())
+        && c.all(|x| x.is_ascii_lowercase())
+        && s.len() <= 3
 }
 
 fn is_valid_id(s: &str) -> bool {
     !s.is_empty()
-        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         && s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
 }
 
@@ -538,12 +680,20 @@ mod tests {
             density_kg_m3 = 5080
         "#;
         let db = MaterialDatabase::from_sources(&[
-            ("builtin", BUILTIN_ELEMENTS, BUILTIN_MINERALS, BUILTIN_MATERIALS),
+            (
+                "builtin",
+                BUILTIN_ELEMENTS,
+                BUILTIN_MINERALS,
+                BUILTIN_MATERIALS,
+            ),
             ("user", EMPTY, extra_minerals, EMPTY),
         ])
         .unwrap();
         assert!(db.mineral("bornite").is_some());
-        assert_ne!(db.content_hash(), MaterialDatabase::builtin().content_hash());
+        assert_ne!(
+            db.content_hash(),
+            MaterialDatabase::builtin().content_hash()
+        );
 
         let redefine = r#"
             schema_version = 1
@@ -555,14 +705,27 @@ mod tests {
             density_kg_m3 = 2648
         "#;
         let err = MaterialDatabase::from_sources(&[
-            ("builtin", BUILTIN_ELEMENTS, BUILTIN_MINERALS, BUILTIN_MATERIALS),
+            (
+                "builtin",
+                BUILTIN_ELEMENTS,
+                BUILTIN_MINERALS,
+                BUILTIN_MATERIALS,
+            ),
             ("user", EMPTY, redefine, EMPTY),
         ])
         .unwrap_err();
         assert!(err.to_string().contains("replace = true"));
-        let ok = redefine.replace("density_kg_m3 = 2648", "density_kg_m3 = 2648\nreplace = true");
+        let ok = redefine.replace(
+            "density_kg_m3 = 2648",
+            "density_kg_m3 = 2648\nreplace = true",
+        );
         let db = MaterialDatabase::from_sources(&[
-            ("builtin", BUILTIN_ELEMENTS, BUILTIN_MINERALS, BUILTIN_MATERIALS),
+            (
+                "builtin",
+                BUILTIN_ELEMENTS,
+                BUILTIN_MINERALS,
+                BUILTIN_MATERIALS,
+            ),
             ("user", EMPTY, &ok, EMPTY),
         ])
         .unwrap();
@@ -581,7 +744,12 @@ mod tests {
             minerals = { quartz = 0.5, unobtainium = 0.5 }
         "#;
         let err = MaterialDatabase::from_sources(&[
-            ("builtin", BUILTIN_ELEMENTS, BUILTIN_MINERALS, BUILTIN_MATERIALS),
+            (
+                "builtin",
+                BUILTIN_ELEMENTS,
+                BUILTIN_MINERALS,
+                BUILTIN_MATERIALS,
+            ),
             ("user", EMPTY, EMPTY, bad_material),
         ])
         .unwrap_err();
@@ -589,7 +757,12 @@ mod tests {
 
         let bad_sum = bad_material.replace("unobtainium = 0.5", "calcite = 0.4");
         let err = MaterialDatabase::from_sources(&[
-            ("builtin", BUILTIN_ELEMENTS, BUILTIN_MINERALS, BUILTIN_MATERIALS),
+            (
+                "builtin",
+                BUILTIN_ELEMENTS,
+                BUILTIN_MINERALS,
+                BUILTIN_MATERIALS,
+            ),
             ("user", EMPTY, EMPTY, &bad_sum),
         ])
         .unwrap_err();

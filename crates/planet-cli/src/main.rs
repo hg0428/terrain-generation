@@ -15,7 +15,11 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[derive(Parser)]
-#[command(name = "planet", version, about = "Universal planetary simulation engine")]
+#[command(
+    name = "planet",
+    version,
+    about = "Universal planetary simulation engine"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -94,6 +98,18 @@ enum Command {
         /// Disable globe shading.
         #[arg(long)]
         no_shade: bool,
+        /// Multiply by shaded relief computed from this elevation field (e.g. `elevation`).
+        #[arg(long)]
+        relief: Option<String>,
+        /// Sun azimuth for --relief, degrees clockwise from north.
+        #[arg(long, default_value_t = 270.0)]
+        sun_azimuth: f64,
+        /// Sun altitude for --relief, degrees above the horizon.
+        #[arg(long, default_value_t = 20.0)]
+        sun_altitude: f64,
+        /// Vertical exaggeration for --relief.
+        #[arg(long, default_value_t = 1.0)]
+        exaggeration: f64,
     },
     /// Show geometry statistics of a grid level.
     GridStats {
@@ -161,7 +177,12 @@ fn main() {
     }
 }
 
-fn load_config(config: &Option<PathBuf>, preset: &Option<String>, level: Option<u32>, seed: Option<u64>) -> Result<PlanetConfig> {
+fn load_config(
+    config: &Option<PathBuf>,
+    preset: &Option<String>,
+    level: Option<u32>,
+    seed: Option<u64>,
+) -> Result<PlanetConfig> {
     let mut cfg = match (config, preset) {
         (Some(p), None) => PlanetConfig::load(p)?,
         (None, Some(name)) => PlanetConfig::preset(name)?,
@@ -194,43 +215,105 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Config { preset, out } => {
             let mut c = PlanetConfig::preset(&preset)?;
-            if c.stages.is_empty() {
-                c.stages = planet_core::processes::default_stages();
+            // Write the pipeline out in full, with any stage_params merged in
+            // and every parameter at its effective value (defaults included),
+            // so the file shows everything that can be changed.
+            c.stages = c.resolved_stages()?;
+            c.stage_params.clear();
+            let reg = ProcessRegistry::with_builtin();
+            for stage in &mut c.stages {
+                let json = serde_json::to_value(&stage.params)?;
+                let full = reg
+                    .create(&stage.process, json)
+                    .with_context(|| format!("stage '{}'", stage.id))?
+                    .params_json();
+                stage.params = match toml::Value::try_from(full)? {
+                    toml::Value::Table(t) => t,
+                    other => bail!("stage '{}': parameters are not a table: {other}", stage.id),
+                };
             }
             let text = c.to_toml();
             match out {
-                Some(p) => export::write_text(&p, &text).with_context(|| format!("writing {}", p.display()))?,
+                Some(p) => export::write_text(&p, &text)
+                    .with_context(|| format!("writing {}", p.display()))?,
                 None => print!("{text}"),
             }
         }
-        Command::Generate { config, preset, out, level, seed, overwrite, reuse } => {
+        Command::Generate {
+            config,
+            preset,
+            out,
+            level,
+            seed,
+            overwrite,
+            reuse,
+        } => {
             let cfg = load_config(&config, &preset, level, seed)?;
             let level = cfg.grid_level();
             println!(
                 "generating '{}': grid level {level} ({} cells, ~{:.1} km spacing)",
                 cfg.name,
                 geodesic::cell_count_for_level(level),
-                (4.0 * std::f64::consts::PI / geodesic::cell_count_for_level(level) as f64).sqrt() * cfg.body.radius_m / 1000.0
+                (4.0 * std::f64::consts::PI / geodesic::cell_count_for_level(level) as f64).sqrt()
+                    * cfg.body.radius_m
+                    / 1000.0
             );
             let t = Instant::now();
             let log = |s: &str| println!("  {s}");
             let reuse_from = (reuse && out.exists()).then(|| out.clone());
-            let world = World::generate(cfg, GenerateOptions { reuse_from, log: Some(&log), ..Default::default() })?;
+            let world = World::generate(
+                cfg,
+                GenerateOptions {
+                    reuse_from,
+                    log: Some(&log),
+                    ..Default::default()
+                },
+            )?;
             let gen_s = t.elapsed().as_secs_f64();
             let t = Instant::now();
             world.save(&out, overwrite || reuse)?;
-            println!("generated in {gen_s:.2} s, saved to {} in {:.2} s", out.display(), t.elapsed().as_secs_f64());
+            println!(
+                "generated in {gen_s:.2} s, saved to {} in {:.2} s",
+                out.display(),
+                t.elapsed().as_secs_f64()
+            );
         }
         Command::Info { world } => info(&world)?,
-        Command::Export { world, field, element, out, projection, lat, lon, width, colormap, sampling, range, gray16, no_shade } => {
+        Command::Export {
+            world,
+            field,
+            element,
+            out,
+            projection,
+            lat,
+            lon,
+            width,
+            colormap,
+            sampling,
+            range,
+            gray16,
+            no_shade,
+            relief,
+            sun_azimuth,
+            sun_altitude,
+            exaggeration,
+        } => {
             let w = World::open(&world)?;
-            let src = w.field(&field).ok_or_else(|| anyhow!("no field '{field}' (have: {})", w.field_names().join(", ")))?;
+            let src = w.field(&field).ok_or_else(|| {
+                anyhow!("no field '{field}' (have: {})", w.field_names().join(", "))
+            })?;
             let field: Field = match &element {
                 Some(sym) => {
-                    let comp = src.as_composition().ok_or_else(|| anyhow!("--element needs a composition field"))?;
+                    let comp = src
+                        .as_composition()
+                        .ok_or_else(|| anyhow!("--element needs a composition field"))?;
                     let values = w.materials.element_fraction_field(comp, sym)?;
                     Field::new(
-                        FieldSpec::scalar(format!("{}:{sym}", src.spec.name), Unit::mass_fraction(), format!("{sym} mass fraction")),
+                        FieldSpec::scalar(
+                            format!("{}:{sym}", src.spec.name),
+                            Unit::mass_fraction(),
+                            format!("{sym} mass fraction"),
+                        ),
                         FieldData::Scalar(values),
                     )
                 }
@@ -242,12 +325,27 @@ fn run(cli: Cli) -> Result<()> {
                 Samp::Nearest => Sampling::Nearest,
             };
             let sidecar = out.with_extension("json");
+            if gray16 && relief.is_some() {
+                bail!(
+                    "--relief cannot be combined with --gray16 (16-bit output is for values, not pictures)"
+                );
+            }
             if gray16 {
-                let values = field.as_scalar().ok_or_else(|| anyhow!("--gray16 needs a scalar field (or --element)"))?;
+                let values = field
+                    .as_scalar()
+                    .ok_or_else(|| anyhow!("--gray16 needs a scalar field (or --element)"))?;
                 if matches!(projection, Proj::Globe) {
                     bail!("--gray16 is only available for the map projection");
                 }
-                let r = export::write_png_gray16(&out, &*w.grid, values, width, width / 2, sampling, range)?;
+                let r = export::write_png_gray16(
+                    &out,
+                    &*w.grid,
+                    values,
+                    width,
+                    width / 2,
+                    sampling,
+                    range,
+                )?;
                 let meta = serde_json::json!({
                     "field": field.spec.name, "unit": field.spec.unit.symbol, "projection": "equirectangular",
                     "encoding": "16-bit gray: value = min + (pixel / 65535) * (max - min)",
@@ -255,22 +353,57 @@ fn run(cli: Cli) -> Result<()> {
                 });
                 export::write_text(&sidecar, &serde_json::to_string_pretty(&meta)?)?;
             } else {
-                let cmap = Colormap::parse(&colormap).ok_or_else(|| anyhow!("unknown colormap '{colormap}' (viridis, terrain, gray)"))?;
+                let cmap = Colormap::parse(&colormap).ok_or_else(|| {
+                    anyhow!("unknown colormap '{colormap}' (viridis, terrain, gray)")
+                })?;
                 let (proj, h) = match projection {
                     Proj::Map => (Projection::Equirectangular, width / 2),
-                    Proj::Globe => (Projection::Orthographic { center_lat_deg: lat, center_lon_deg: lon }, width),
+                    Proj::Globe => (
+                        Projection::Orthographic {
+                            center_lat_deg: lat,
+                            center_lon_deg: lon,
+                        },
+                        width,
+                    ),
                 };
-                let opts = RenderOptions { projection: proj, width, height: h, sampling, colormap: cmap, range, shade: !no_shade };
-                let (img, legend) = export::render_field(&*w.grid, &field, &opts);
+                let opts = RenderOptions {
+                    projection: proj,
+                    width,
+                    height: h,
+                    sampling,
+                    colormap: cmap,
+                    range,
+                    shade: !no_shade,
+                };
+                let (mut img, legend) =
+                    export::render_field(&*w.grid, &field, &opts).map_err(|e| anyhow!(e))?;
+                let mut meta = serde_json::to_value(&legend)?;
+                if let Some(name) = &relief {
+                    let elev = w
+                        .field(name)
+                        .and_then(|f| f.as_scalar())
+                        .ok_or_else(|| anyhow!("--relief needs a scalar field, no '{name}'"))?;
+                    let sun = export::Sun {
+                        azimuth_deg: sun_azimuth,
+                        altitude_deg: sun_altitude,
+                        exaggeration,
+                    };
+                    let shade = export::hillshade(&*w.grid, elev, w.radius_m(), sun);
+                    export::apply_relief(&*w.grid, &mut img, proj, &shade);
+                    meta["relief"] = serde_json::json!({ "field": name, "sun": sun });
+                }
                 export::write_png_rgba(&out, &img)?;
-                export::write_text(&sidecar, &serde_json::to_string_pretty(&legend)?)?;
+                export::write_text(&sidecar, &serde_json::to_string_pretty(&meta)?)?;
             }
             println!("wrote {} and {}", out.display(), sidecar.display());
         }
         Command::GridStats { level, radius_m } => {
             let t = Instant::now();
             let g = GeodesicGrid::new(level)?;
-            println!("geodesic grid level {level} (built in {:.2} s)", t.elapsed().as_secs_f64());
+            println!(
+                "geodesic grid level {level} (built in {:.2} s)",
+                t.elapsed().as_secs_f64()
+            );
             println!("{}", g.stats().describe(radius_m));
         }
         Command::Materials { action } => materials(action)?,
@@ -279,13 +412,19 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{name:<22} {desc}");
             }
         }
-        Command::VerifyDeterminism { config, preset, level, threads } => {
+        Command::VerifyDeterminism {
+            config,
+            preset,
+            level,
+            threads,
+        } => {
             let cfg = load_config(&config, &preset, level, None)?;
             let mut reference: Option<(usize, Vec<(String, String)>)> = None;
             let mut ok = true;
             for &n in &threads {
                 let pool = rayon::ThreadPoolBuilder::new().num_threads(n).build()?;
-                let world = pool.install(|| World::generate(cfg.clone(), GenerateOptions::default()))?;
+                let world =
+                    pool.install(|| World::generate(cfg.clone(), GenerateOptions::default()))?;
                 let sums = world.checksums();
                 match &reference {
                     None => {
@@ -295,7 +434,14 @@ fn run(cli: Cli) -> Result<()> {
                     Some((rn, rs)) => {
                         let same = *rs == sums;
                         ok &= same;
-                        println!("{n:>3} threads: {}", if same { format!("identical to {rn} threads") } else { "DIFFERENT".into() });
+                        println!(
+                            "{n:>3} threads: {}",
+                            if same {
+                                format!("identical to {rn} threads")
+                            } else {
+                                "DIFFERENT".into()
+                            }
+                        );
                     }
                 }
             }
@@ -313,7 +459,9 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 fn parse_range(s: &str) -> Result<Range> {
-    let (a, b) = s.split_once(',').ok_or_else(|| anyhow!("range must be 'min,max'"))?;
+    let (a, b) = s
+        .split_once(',')
+        .ok_or_else(|| anyhow!("range must be 'min,max'"))?;
     let (min, max): (f64, f64) = (a.trim().parse()?, b.trim().parse()?);
     if !(min.is_finite() && max.is_finite() && min < max) {
         bail!("range needs finite min < max");
@@ -342,16 +490,35 @@ fn info(path: &Path) -> Result<()> {
         c.star.stellar_flux_w_m2
     );
     let d = w.grid.descriptor();
-    println!("grid: {} level {} (algorithm v{})", d.kind, d.level, d.algorithm_version);
+    println!(
+        "grid: {} level {} (algorithm v{})",
+        d.kind, d.level, d.algorithm_version
+    );
     for line in w.grid.stats().describe(c.body.radius_m).lines() {
         println!("  {line}");
     }
-    println!("materials: {} elements, {} minerals, {} materials", w.materials.elements().len(), w.materials.minerals().len(), w.materials.materials().len());
+    println!(
+        "materials: {} elements, {} minerals, {} materials",
+        w.materials.elements().len(),
+        w.materials.minerals().len(),
+        w.materials.materials().len()
+    );
     println!("stages:");
     for s in &w.stages {
-        println!("  {:<16} {:<22} v{} {} {:.3} s", s.id, s.process_type, s.process_version, if s.cache_hit { "cached" } else { "ran" }, s.duration_s);
+        println!(
+            "  {:<16} {:<22} v{} {} {:.3} s",
+            s.id,
+            s.process_type,
+            s.process_version,
+            if s.cache_hit { "cached" } else { "ran" },
+            s.duration_s
+        );
         for r in &s.conservation {
-            println!("      conservation: relative error {:.2e} ({})", r.relative_error, if r.passed { "ok" } else { "FAILED" });
+            println!(
+                "      conservation: relative error {:.2e} ({})",
+                r.relative_error,
+                if r.passed { "ok" } else { "FAILED" }
+            );
         }
     }
     println!("fields:");
@@ -369,11 +536,25 @@ fn info(path: &Path) -> Result<()> {
                 for &x in &cat.values {
                     counts[x as usize] += 1;
                 }
-                cat.labels.iter().zip(&counts).map(|(l, n)| format!("{l} {:.1}%", 100.0 * *n as f64 / cat.values.len() as f64)).collect::<Vec<_>>().join(", ")
+                cat.labels
+                    .iter()
+                    .zip(&counts)
+                    .map(|(l, n)| {
+                        format!("{l} {:.1}%", 100.0 * *n as f64 / cat.values.len() as f64)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
             }
-            FieldData::Composition(comp) => format!("{} slots, {} components", comp.slots, comp.legend.len()),
+            FieldData::Composition(comp) => {
+                format!("{} slots, {} components", comp.slots, comp.legend.len())
+            }
+            FieldData::Global(g) => g.summary(&f.spec.unit),
         };
-        println!("  {name:<20} {:<12} [{}] {summary}", format!("{:?}", f.spec.kind).to_lowercase(), f.spec.unit);
+        println!(
+            "  {name:<20} {:<12} [{}] {summary}",
+            format!("{:?}", f.spec.kind).to_lowercase(),
+            f.spec.unit
+        );
     }
     Ok(())
 }
@@ -386,22 +567,43 @@ fn materials(action: MaterialsAction) -> Result<()> {
     match action {
         MaterialsAction::List { overlay } => {
             let db = open(&overlay)?;
-            println!("elements ({}): {}", db.elements().len(), db.elements().iter().map(|e| e.symbol.as_str()).collect::<Vec<_>>().join(" "));
+            println!(
+                "elements ({}): {}",
+                db.elements().len(),
+                db.elements()
+                    .iter()
+                    .map(|e| e.symbol.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
             println!("minerals ({}):", db.minerals().len());
             for m in db.minerals() {
-                println!("  {:<20} {:<22} {:>7.0} kg/m³  {:?}", m.def.id, m.def.formula, m.def.density_kg_m3, m.def.class);
+                println!(
+                    "  {:<20} {:<22} {:>7.0} kg/m³  {:?}",
+                    m.def.id, m.def.formula, m.def.density_kg_m3, m.def.class
+                );
             }
             println!("materials ({}):", db.materials().len());
             for m in db.materials() {
-                println!("  {:<20} {:<18?} bulk {:>6.0} kg/m³  porosity {:.2}", m.def.id, m.def.class, m.bulk_density_kg_m3, m.def.porosity);
+                println!(
+                    "  {:<20} {:<18?} bulk {:>6.0} kg/m³  porosity {:.2}",
+                    m.def.id, m.def.class, m.bulk_density_kg_m3, m.def.porosity
+                );
             }
             println!("content hash: {}", db.content_hash());
         }
         MaterialsAction::Show { id, overlay } => {
             let db = open(&overlay)?;
             if let Some(m) = db.mineral(&id) {
-                println!("{} ({}) — mineral, {:?}", m.def.name, m.def.formula, m.def.class);
-                println!("  molar mass {:.3} g/mol, density {:.0} kg/m³", m.molar_mass_kg_per_mol * 1000.0, m.def.density_kg_m3);
+                println!(
+                    "{} ({}) — mineral, {:?}",
+                    m.def.name, m.def.formula, m.def.class
+                );
+                println!(
+                    "  molar mass {:.3} g/mol, density {:.0} kg/m³",
+                    m.molar_mass_kg_per_mol * 1000.0,
+                    m.def.density_kg_m3
+                );
                 if let Some([lo, hi]) = m.def.mohs_hardness {
                     println!("  Mohs hardness {lo}–{hi}");
                 }
@@ -411,7 +613,10 @@ fn materials(action: MaterialsAction) -> Result<()> {
                 }
             } else if let Some(m) = db.material(&id) {
                 println!("{} — material, {:?}", m.def.name, m.def.class);
-                println!("  grain density {:.0} kg/m³, porosity {:.2}, bulk density {:.0} kg/m³", m.grain_density_kg_m3, m.def.porosity, m.bulk_density_kg_m3);
+                println!(
+                    "  grain density {:.0} kg/m³, porosity {:.2}, bulk density {:.0} kg/m³",
+                    m.grain_density_kg_m3, m.def.porosity, m.bulk_density_kg_m3
+                );
                 print_fractions("  mineral mass fractions:", &m.def.minerals);
                 print_fractions("  element mass fractions:", &m.element_mass_fractions);
                 if let Some(n) = &m.def.notes {
@@ -423,7 +628,12 @@ fn materials(action: MaterialsAction) -> Result<()> {
         }
         MaterialsAction::Validate { dirs } => {
             let db = open(&dirs)?;
-            println!("valid: {} elements, {} minerals, {} materials", db.elements().len(), db.minerals().len(), db.materials().len());
+            println!(
+                "valid: {} elements, {} minerals, {} materials",
+                db.elements().len(),
+                db.minerals().len(),
+                db.materials().len()
+            );
         }
     }
     Ok(())

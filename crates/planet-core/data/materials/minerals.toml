@@ -311,6 +311,101 @@ class = "native_element"
 density_kg_m3 = 3520
 mohs_hardness = [10.0, 10.0]
 
+# --- Added in milestone 2 (values from the Handbook of Mineralogy (Anthony, Bideaux, Bladh & Nichols), read
+# from the handbookofmineralogy.org sheets). Where the Handbook gives only a
+# site-mixed formula such as (Mg,Fe2+), the end-member here takes one end of
+# that site, as noted. Densities are the Handbook's measured values on natural
+# samples unless noted, which may contain other end-members. --------------
+
+[[mineral]]
+id = "annite"
+name = "Annite (Fe-mica, biotite end-member)"
+formula = "KFe3(AlSi3O10)(OH)2"
+class = "silicate"
+density_kg_m3 = 3300
+mohs_hardness = [2.5, 3.0]
+notes = "HOM: ideal composition KFe3AlSi3O10(OH)2; D(meas) 3.3."
+
+[[mineral]]
+id = "pargasite"
+name = "Pargasite (Ca-amphibole, hornblende group)"
+formula = "NaCa2Mg4Al(Si6Al2)O22(OH)2"
+class = "silicate"
+density_kg_m3 = 3100
+mohs_hardness = [5.0, 6.0]
+notes = "HOM gives NaCa2[(Mg,Fe2+)4Al](Si6Al2)O22(OH)2; Mg end taken. Density: midpoint of HOM D(meas) 3.04-3.17 (natural, Fe-bearing). Stands in for hornblende."
+
+[[mineral]]
+id = "tremolite"
+name = "Tremolite (Ca-amphibole)"
+formula = "Ca2Mg5Si8O22(OH)2"
+class = "silicate"
+density_kg_m3 = 2990
+mohs_hardness = [5.0, 6.0]
+notes = "HOM gives Ca2(Mg,Fe2+)5Si8O22(OH)2; Mg end taken (as webmineral). Density: lower end of HOM D(meas) 2.99-3.03 (natural)."
+
+[[mineral]]
+id = "almandine"
+name = "Almandine (Fe-garnet)"
+formula = "Fe3Al2(SiO4)3"
+class = "silicate"
+density_kg_m3 = 4318
+mohs_hardness = [7.0, 7.5]
+notes = "HOM D(meas) 4.318, D(calc) 4.313."
+
+[[mineral]]
+id = "pyrope"
+name = "Pyrope (Mg-garnet)"
+formula = "Mg3Al2(SiO4)3"
+class = "silicate"
+density_kg_m3 = 3582
+mohs_hardness = [7.0, 7.5]
+notes = "HOM (2021 sheet) D(meas) 3.582, D(calc) 3.563."
+
+[[mineral]]
+id = "sillimanite"
+name = "Sillimanite"
+formula = "Al2SiO5"
+class = "silicate"
+density_kg_m3 = 3240
+mohs_hardness = [6.5, 7.5]
+notes = "HOM D(meas) 3.23-3.24."
+
+[[mineral]]
+id = "lizardite"
+name = "Lizardite (serpentine)"
+formula = "Mg3Si2O5(OH)4"
+class = "silicate"
+density_kg_m3 = 2550
+mohs_hardness = [2.5, 2.5]
+notes = "HOM D(meas) 2.55(3), D(calc) 2.57."
+
+[[mineral]]
+id = "ferrosilite"
+name = "Ferrosilite (Fe-orthopyroxene)"
+formula = "FeSiO3"
+class = "silicate"
+density_kg_m3 = 3960
+mohs_hardness = [5.0, 6.0]
+notes = "HOM gives (Fe2+,Mg)2Si2O6; Fe end taken. Density: HOM D(meas) 3.96 on a sample of about Fe1.60Mg0.21Ca0.08; pure FeSiO3 is somewhat denser."
+
+[[mineral]]
+id = "hedenbergite"
+name = "Hedenbergite (Fe-clinopyroxene)"
+formula = "CaFeSi2O6"
+class = "silicate"
+density_kg_m3 = 3560
+mohs_hardness = [5.5, 6.5]
+notes = "HOM: ideal CaFeSi2O6; D(meas) 3.56."
+
+[[mineral]]
+id = "ulvospinel"
+name = "Ulvöspinel"
+formula = "Fe2TiO4"
+class = "oxide"
+density_kg_m3 = 4780
+notes = "HOM: ideal TiFe2O4; density measured n.d., D(calc) 4.78 used. Mohs hardness not given (VHN about 650)."
+
 # --- Ices ------------------------------------------------------------------
 
 [[mineral]]

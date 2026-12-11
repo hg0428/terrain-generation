@@ -14,7 +14,9 @@ use crate::config::{ConfigError, PlanetConfig};
 use crate::field::Field;
 use crate::grid::{GeodesicGrid, SphereGrid, geodesic::GridError};
 use crate::material::{MaterialDatabase, MaterialError};
-use crate::pipeline::{FieldRecord, NoCache, Pipeline, PipelineError, RunEnv, StageCache, StageRecord};
+use crate::pipeline::{
+    FieldRecord, NoCache, Pipeline, PipelineError, RunEnv, StageCache, StageRecord,
+};
 use crate::process::ProcessRegistry;
 use crate::store::{self, StoreError};
 use std::collections::BTreeMap;
@@ -50,7 +52,11 @@ pub struct GenerateOptions<'a> {
 
 impl Default for GenerateOptions<'_> {
     fn default() -> Self {
-        Self { registry: ProcessRegistry::with_builtin(), reuse_from: None, log: None }
+        Self {
+            registry: ProcessRegistry::with_builtin(),
+            reuse_from: None,
+            log: None,
+        }
     }
 }
 
@@ -74,11 +80,21 @@ impl World {
     /// Run the planet's pipeline.
     pub fn generate(config: PlanetConfig, opts: GenerateOptions) -> Result<Self, EngineError> {
         config.validate()?;
-        let overlays: Vec<&Path> = config.materials.overlay_dirs.iter().map(|p| p.as_path()).collect();
+        let overlays: Vec<&Path> = config
+            .materials
+            .overlay_dirs
+            .iter()
+            .map(|p| p.as_path())
+            .collect();
         let materials = Arc::new(MaterialDatabase::builtin_with_overlays(&overlays)?);
         let grid = build_grid(&config)?;
         let pipeline = Pipeline::from_config(&config, &opts.registry)?;
-        let env = RunEnv { grid: &*grid, planet: &config, materials: &materials, log: opts.log };
+        let env = RunEnv {
+            grid: &*grid,
+            planet: &config,
+            materials: &materials,
+            log: opts.log,
+        };
         let out = match &opts.reuse_from {
             Some(p) => {
                 let mut cache = store::StoreCache::open(p);
@@ -86,23 +102,60 @@ impl World {
             }
             None => pipeline.run(&env, &mut NoCache)?,
         };
-        Ok(Self { config, grid, materials, fields: out.fields, stages: out.stages })
+        Ok(Self {
+            config,
+            grid,
+            materials,
+            fields: out.fields,
+            stages: out.stages,
+        })
     }
 
     /// Run with a caller-provided cache (e.g. an in-memory cache across many runs).
-    pub fn generate_with_cache(config: PlanetConfig, registry: &ProcessRegistry, cache: &mut dyn StageCache) -> Result<Self, EngineError> {
+    pub fn generate_with_cache(
+        config: PlanetConfig,
+        registry: &ProcessRegistry,
+        cache: &mut dyn StageCache,
+    ) -> Result<Self, EngineError> {
         config.validate()?;
-        let overlays: Vec<&Path> = config.materials.overlay_dirs.iter().map(|p| p.as_path()).collect();
+        let overlays: Vec<&Path> = config
+            .materials
+            .overlay_dirs
+            .iter()
+            .map(|p| p.as_path())
+            .collect();
         let materials = Arc::new(MaterialDatabase::builtin_with_overlays(&overlays)?);
         let grid = build_grid(&config)?;
         let pipeline = Pipeline::from_config(&config, registry)?;
-        let out = pipeline.run(&RunEnv { grid: &*grid, planet: &config, materials: &materials, log: None }, cache)?;
-        Ok(Self { config, grid, materials, fields: out.fields, stages: out.stages })
+        let out = pipeline.run(
+            &RunEnv {
+                grid: &*grid,
+                planet: &config,
+                materials: &materials,
+                log: None,
+            },
+            cache,
+        )?;
+        Ok(Self {
+            config,
+            grid,
+            materials,
+            fields: out.fields,
+            stages: out.stages,
+        })
     }
 
     /// Save to a Zarr v3 world directory (atomically).
     pub fn save(&self, path: &Path, overwrite: bool) -> Result<(), EngineError> {
-        store::save(path, overwrite, &self.config, &*self.grid, &self.materials, &self.stages, &self.fields)?;
+        store::save(
+            path,
+            overwrite,
+            &self.config,
+            &*self.grid,
+            &self.materials,
+            &self.stages,
+            &self.fields,
+        )?;
         Ok(())
     }
 
@@ -121,16 +174,27 @@ impl World {
             )));
         }
         if m.grid.kind != crate::grid::geodesic::KIND {
-            return Err(EngineError::Other(format!("unsupported grid kind '{}'", m.grid.kind)));
+            return Err(EngineError::Other(format!(
+                "unsupported grid kind '{}'",
+                m.grid.kind
+            )));
         }
         let grid: Arc<dyn SphereGrid> = Arc::new(GeodesicGrid::new(m.grid.level)?);
-        if grid.descriptor() != &m.grid || store::positions_checksum(&*grid) != m.grid_positions_checksum {
+        if grid.descriptor() != &m.grid
+            || store::positions_checksum(&*grid) != m.grid_positions_checksum
+        {
             return Err(EngineError::Other(format!(
                 "{}: the grid rebuilt by this engine differs from the stored grid (engine/version mismatch)",
                 path.display()
             )));
         }
-        Ok(Self { config: m.planet, grid, materials, fields: loaded.fields, stages: m.stages })
+        Ok(Self {
+            config: m.planet,
+            grid,
+            materials,
+            fields: loaded.fields,
+            stages: m.stages,
+        })
     }
 
     pub fn field(&self, name: &str) -> Option<&Field> {
@@ -147,6 +211,9 @@ impl World {
 
     /// `(field name, data checksum)` for every field, in name order.
     pub fn checksums(&self) -> Vec<(String, String)> {
-        self.fields.iter().map(|(k, r)| (k.clone(), r.data_checksum.clone())).collect()
+        self.fields
+            .iter()
+            .map(|(k, r)| (k.clone(), r.data_checksum.clone()))
+            .collect()
     }
 }

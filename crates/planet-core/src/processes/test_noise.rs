@@ -67,14 +67,20 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
         ("gain", p.gain),
     ] {
         if !x.is_finite() {
-            return Err(ProcessError::InvalidParams(format!("{TYPE_NAME}: {name} must be finite")));
+            return Err(ProcessError::InvalidParams(format!(
+                "{TYPE_NAME}: {name} must be finite"
+            )));
         }
     }
     if !(1..=24).contains(&p.octaves) {
-        return Err(ProcessError::InvalidParams(format!("{TYPE_NAME}: octaves must be 1–24")));
+        return Err(ProcessError::InvalidParams(format!(
+            "{TYPE_NAME}: octaves must be 1–24"
+        )));
     }
     if p.frequency <= 0.0 || p.lacunarity <= 0.0 || p.gain <= 0.0 {
-        return Err(ProcessError::InvalidParams(format!("{TYPE_NAME}: frequency, lacunarity and gain must be positive")));
+        return Err(ProcessError::InvalidParams(format!(
+            "{TYPE_NAME}: frequency, lacunarity and gain must be positive"
+        )));
     }
     Ok(Box::new(TestNoise { p }))
 }
@@ -93,7 +99,11 @@ impl Process for TestNoise {
         Vec::new()
     }
     fn outputs(&self) -> Vec<FieldSpec> {
-        vec![FieldSpec::scalar(&self.p.output, Unit::meter(), "Placeholder elevation from fractal noise, relative to datum")]
+        vec![FieldSpec::scalar(
+            &self.p.output,
+            Unit::meter(),
+            "Placeholder elevation from fractal noise, relative to datum",
+        )]
     }
     fn run(&self, ctx: &ProcessContext, _inputs: &Inputs) -> Result<Vec<FieldData>, ProcessError> {
         let fbm = Fbm3::new(

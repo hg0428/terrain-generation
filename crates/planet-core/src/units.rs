@@ -22,13 +22,24 @@ pub struct Dimensions {
 }
 
 impl Dimensions {
-    pub const NONE: Dimensions =
-        Dimensions { length: 0, mass: 0, time: 0, temperature: 0, amount: 0, current: 0, luminosity: 0 };
+    pub const NONE: Dimensions = Dimensions {
+        length: 0,
+        mass: 0,
+        time: 0,
+        temperature: 0,
+        amount: 0,
+        current: 0,
+        luminosity: 0,
+    };
 
     pub const fn lmt(length: i8, mass: i8, time: i8) -> Self {
-        Dimensions { length, mass, time, ..Self::NONE }
+        Dimensions {
+            length,
+            mass,
+            time,
+            ..Self::NONE
+        }
     }
-
 }
 
 impl std::ops::Mul for Dimensions {
@@ -88,7 +99,10 @@ impl fmt::Display for Unit {
 
 impl Unit {
     pub fn new(symbol: &str, dimensions: Dimensions) -> Self {
-        Self { dimensions, symbol: symbol.to_string() }
+        Self {
+            dimensions,
+            symbol: symbol.to_string(),
+        }
     }
     pub fn dimensionless() -> Self {
         Self::new("1", Dimensions::NONE)
@@ -106,7 +120,13 @@ impl Unit {
         Self::new("kg", Dimensions::lmt(0, 1, 0))
     }
     pub fn kelvin() -> Self {
-        Self::new("K", Dimensions { temperature: 1, ..Dimensions::NONE })
+        Self::new(
+            "K",
+            Dimensions {
+                temperature: 1,
+                ..Dimensions::NONE
+            },
+        )
     }
     pub fn density() -> Self {
         Self::new("kg/m³", Dimensions::lmt(-3, 1, 0))
@@ -121,12 +141,42 @@ impl Unit {
         Self::new("kg/kg", Dimensions::NONE)
     }
     pub fn molar_mass() -> Self {
-        Self::new("kg/mol", Dimensions { mass: 1, amount: -1, ..Dimensions::NONE })
+        Self::new(
+            "kg/mol",
+            Dimensions {
+                mass: 1,
+                amount: -1,
+                ..Dimensions::NONE
+            },
+        )
+    }
+    /// Power (W = kg·m²/s³).
+    pub fn watt() -> Self {
+        Self::new("W", Dimensions::lmt(2, 1, -3))
+    }
+    /// Heat flux (W/m² = kg/s³).
+    pub fn heat_flux() -> Self {
+        Self::new("W/m²", Dimensions::lmt(0, 1, -3))
+    }
+    /// Mass per area (kg/m²).
+    pub fn areal_density() -> Self {
+        Self::new("kg/m²", Dimensions::lmt(-2, 1, 0))
+    }
+    /// Pressure (Pa = kg/(m·s²)).
+    pub fn pascal() -> Self {
+        Self::new("Pa", Dimensions::lmt(-1, 1, -2))
+    }
+    /// Plane angle in degrees. Dimensionless in SI; the symbol records the convention.
+    pub fn degree() -> Self {
+        Self::new("°", Dimensions::NONE)
     }
 
     /// Product of two units (symbols joined with `·`).
     pub fn times(&self, o: &Unit) -> Unit {
-        Unit::new(&format!("{}·{}", self.symbol, o.symbol), self.dimensions * o.dimensions)
+        Unit::new(
+            &format!("{}·{}", self.symbol, o.symbol),
+            self.dimensions * o.dimensions,
+        )
     }
 
     /// Parse a small set of common symbols. Unknown symbols are an error rather
@@ -144,6 +194,11 @@ impl Unit {
             "m²/s" | "m2/s" => Self::diffusivity(),
             "kg/kg" => Self::mass_fraction(),
             "kg/mol" => Self::molar_mass(),
+            "W" => Self::watt(),
+            "W/m²" | "W/m2" => Self::heat_flux(),
+            "kg/m²" | "kg/m2" => Self::areal_density(),
+            "Pa" => Self::pascal(),
+            "°" | "deg" => Self::degree(),
             _ => return None,
         })
     }

@@ -98,6 +98,60 @@ porosity = 0.45
 minerals = { anorthite = 0.35, diopside = 0.25, enstatite = 0.15, ilmenite = 0.08, forsterite = 0.07, fayalite = 0.05, albite = 0.03, native_iron = 0.02 }
 notes = "Impact-gardened surface layer of an airless basaltic body."
 
+# --- Added in milestone 2. Modal mineralogy from the cited sources (volume %),
+# converted to mass fractions with the mineral densities above. Splits of solid
+# solutions into end-members that the sources do not give are ASSUMPTIONS,
+# stated in each entry. No verified modes were found for diorite, gneiss,
+# schist or granulite, so they are not defined yet.
+
+[[material]]
+id = "gabbro"
+name = "Gabbro (oceanic)"
+class = "igneous_plutonic"
+porosity = 0.01
+minerals = { anorthite = 0.3506, diopside = 0.2791, albite = 0.1811, hedenbergite = 0.0731, forsterite = 0.0719, fayalite = 0.0241, magnetite = 0.0069, ilmenite = 0.0063, enstatite = 0.0053, ferrosilite = 0.0016 }
+notes = "Mode: ODP Leg 176 Hole 735B (Atlantis Bank) point-count average: plagioclase 58.9, augite 30.6, olivine 8.2, orthopyroxene 0.62, Fe-Ti oxide 0.79 %. Assumed splits: plagioclase An65 (IUGS gabbro: An > 50), augite 80% diopside / 20% hedenbergite, olivine Fo80, orthopyroxene En80, oxide half magnetite half ilmenite. Compiled grain density 3009 kg/m3 vs measured mean 2991."
+
+[[material]]
+id = "granodiorite"
+name = "Granodiorite"
+class = "igneous_plutonic"
+porosity = 0.01
+minerals = { albite = 0.3068, quartz = 0.2462, orthoclase = 0.1427, anorthite = 0.1369, pargasite = 0.0576, annite = 0.049, phlogopite = 0.0416, magnetite = 0.0192 }
+notes = "Mode: Half Dome Granodiorite, Tuolumne Intrusive Suite (Solgadi & Sawyer 2008, J. Petrol. 49; via a secondary compilation): plagioclase 45, quartz 25, K-feldspar 15, biotite 8, hornblende 5, titanite 1 (omitted: not in the database), magnetite 1. One pluton, not a global average. Assumed: plagioclase An30, biotite half phlogopite half annite, hornblende as pargasite."
+
+[[material]]
+id = "lunar_anorthosite"
+name = "Ferroan anorthosite (lunar highlands)"
+class = "igneous_plutonic"
+porosity = 0.12
+minerals = { anorthite = 0.9458, albite = 0.0281, ferrosilite = 0.0144, enstatite = 0.0117 }
+notes = "Mode: Apollo 16 sample 60025, 98 vol% plagioclase of An96-98 (Dixon & Papike 1975 via the Lunar Sample Compendium); other parts of the rock are more mafic. Assumed: An97, the remaining 2% low-Ca pyroxene as En50. Porosity: GRAIL average crustal porosity about 12% (Wieczorek et al. 2013)."
+
+[[material]]
+id = "lunar_feldspathic_highlands"
+name = "Feldspathic highlands (average lunar upper crust)"
+class = "igneous_plutonic"
+porosity = 0.12
+minerals = { anorthite = 0.7553, enstatite = 0.0561, forsterite = 0.0444, ferrosilite = 0.0331, albite = 0.0301, diopside = 0.0298, fayalite = 0.0289, hedenbergite = 0.0153, ilmenite = 0.004, orthoclase = 0.002, chromite = 0.001 }
+notes = "Bulk composition: Korotev et al. 2003 (GCA 67, 4895), Table 5, 'Surface' estimate from feldspathic lunar meteorites: FeO 4.4, TiO2 0.22, Al2O3 28.2, MgO 5.4, CaO 16.3 wt%, Mg' 69; about 79 mass% plagioclase (An 94-97). The mineral split is a CIPW-style norm of that composition computed for this database (not from a paper): plagioclase 78.3, low-Ca pyroxene 8.9, high-Ca pyroxene 4.5, olivine 7.3, ilmenite 0.4, chromite 0.1, orthoclase 0.2 wt%; Fe/Mg split with Mg' 69 in every mafic phase (an assumption; the olivine is more magnesian, Fo>80). About 10% of surface Fe is meteoritic metal, put in silicates here. Porosity as for lunar_anorthosite (GRAIL, Wieczorek et al. 2013)."
+
+[[material]]
+id = "mare_basalt_high_ti"
+name = "Mare basalt, high-Ti"
+class = "igneous_volcanic"
+porosity = 0.05
+minerals = { ilmenite = 0.2477, anorthite = 0.2237, enstatite = 0.1784, diopside = 0.1547, ferrosilite = 0.0889, hedenbergite = 0.0673, albite = 0.0319, orthoclase = 0.0029, forsterite = 0.0022, fayalite = 0.0012, fluorapatite = 0.0011 }
+notes = "Normative (CIPW-style, anhydrous) mineralogy of high-Ti basalt 70017 (Apollo 17): bulk composition is the mean of the analyses in the Lunar Sample Compendium (Meyer), Table 1: SiO2 38.5, TiO2 13.0, Al2O3 8.8, FeO 18.3, MgO 10.1, CaO 10.0 wt%. Cr2O3 (not tabulated in bulk) is omitted. A norm reproduces the bulk chemistry exactly but not the observed mode (opaques 24.4, pyroxene 47.7 (Ti-augite and pigeonite, not in the mineral list), feldspar 23.4, olivine 4.6 vol%; Neal & Taylor 1992). Replaces an earlier mode-based entry whose bulk FeO (26.6%) and TiO2 (16.7%) were far above measured values."
+
+[[material]]
+id = "mare_basalt_low_ti"
+name = "Mare basalt, low-Ti"
+class = "igneous_volcanic"
+porosity = 0.05
+minerals = { anorthite = 0.2232, ferrosilite = 0.1872, enstatite = 0.138, hedenbergite = 0.1099, fayalite = 0.1073, diopside = 0.0929, forsterite = 0.0718, ilmenite = 0.0421, albite = 0.0235, orthoclase = 0.0025, fluorapatite = 0.0016 }
+notes = "Normative (CIPW-style, anhydrous) mineralogy of olivine-normative low-Ti basalt 15555 (Apollo 15): bulk composition is the mean of the analyses in the Lunar Sample Compendium (Meyer), Tables 1a-c: SiO2 44.6, TiO2 2.2, Al2O3 8.6, FeO 22.5, MgO 11.3, CaO 9.4 wt%. Observed mode for the group: opaques 5.5, pyroxene 63.3, feldspar 24.1, olivine 7.0 vol% (Neal & Taylor 1992); the norm matches the chemistry, not the mode."
+
 [[material]]
 id = "water_ice"
 name = "Water ice"

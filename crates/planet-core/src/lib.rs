@@ -10,17 +10,19 @@
 //!
 //! See `docs/approach.md` for the overall design.
 
-pub mod math;
-pub mod rng;
-pub mod noise;
-pub mod grid;
-pub mod units;
-pub mod field;
-pub mod material;
+pub mod composition;
 pub mod config;
+pub mod export;
+pub mod field;
+pub mod grid;
+pub mod material;
+pub mod math;
+pub mod noise;
+pub mod physics;
+pub mod pipeline;
 pub mod process;
 pub mod processes;
-pub mod pipeline;
+pub mod rng;
 pub mod store;
+pub mod units;
 pub mod world;
-pub mod export;

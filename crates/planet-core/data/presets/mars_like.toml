@@ -1,13 +1,16 @@
 # Mars-like planet. Values are Mars's (mean radius, mass, sidereal day,
 # obliquity, sidereal year, orbital eccentricity, mean solar flux).
 name = "Mars-like"
-seed = 1
+seed = 2
 
 [body]
 radius_m = 3.3895e6
 mass_kg = 6.4171e23
 rotation_period_s = 88642.66
 axial_tilt_deg = 25.19
+# Age ≈ 4.5 Gyr; Bond albedo 0.25 (NASA Mars fact sheet).
+age_s = 1.42e17
+bond_albedo = 0.25
 
 [orbit]
 orbital_period_s = 5.93552e7
@@ -18,3 +21,17 @@ stellar_flux_w_m2 = 586.0
 
 [grid]
 target_spacing_m = 40000.0
+
+[composition]
+reference = "mars"
+
+[hydrosphere]
+# Approximate ice in the polar layered deposits as a global layer (order of
+# magnitude, not from a verified source). It is frozen, so no ocean forms.
+water_gel_m = 20.0
+
+[atmosphere]
+# Mean surface pressure ≈ 610 Pa; the CO2 greenhouse warms Mars by only a few K
+# (approximate).
+surface_pressure_pa = 610.0
+greenhouse_k = 5.0

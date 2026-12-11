@@ -68,11 +68,19 @@ impl GradientNoise3 {
             lerp(
                 v,
                 lerp(u, grad(pm[aa], x, y, z), grad(pm[ba], x - 1.0, y, z)),
-                lerp(u, grad(pm[ab], x, y - 1.0, z), grad(pm[bb], x - 1.0, y - 1.0, z)),
+                lerp(
+                    u,
+                    grad(pm[ab], x, y - 1.0, z),
+                    grad(pm[bb], x - 1.0, y - 1.0, z),
+                ),
             ),
             lerp(
                 v,
-                lerp(u, grad(pm[aa + 1], x, y, z - 1.0), grad(pm[ba + 1], x - 1.0, y, z - 1.0)),
+                lerp(
+                    u,
+                    grad(pm[aa + 1], x, y, z - 1.0),
+                    grad(pm[ba + 1], x - 1.0, y, z - 1.0),
+                ),
                 lerp(
                     u,
                     grad(pm[ab + 1], x, y - 1.0, z - 1.0),
@@ -131,7 +139,12 @@ pub struct FbmParams {
 
 impl Default for FbmParams {
     fn default() -> Self {
-        Self { octaves: 8, frequency: 1.0, lacunarity: 2.0, gain: 0.5 }
+        Self {
+            octaves: 8,
+            frequency: 1.0,
+            lacunarity: 2.0,
+            gain: 0.5,
+        }
     }
 }
 
@@ -157,7 +170,11 @@ impl Fbm3 {
             total += amp;
             amp *= params.gain;
         }
-        Self { octaves, params, norm: 1.0 / total }
+        Self {
+            octaves,
+            params,
+            norm: 1.0 / total,
+        }
     }
 
     /// Value in approximately [-1, 1].

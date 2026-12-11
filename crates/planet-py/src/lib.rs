@@ -8,7 +8,7 @@ use numpy::ndarray::Array2;
 use numpy::{IntoPyArray, PyArray1, PyArray2};
 use planet_core::config::PlanetConfig;
 use planet_core::export::{self, Colormap, Projection, RenderOptions, Sampling};
-use planet_core::field::{Field, FieldData, FieldSpec};
+use planet_core::field::{Field, FieldData, FieldSpec, GlobalValue};
 use planet_core::grid::{GeodesicGrid, SphereGrid};
 use planet_core::math::LatLon;
 use planet_core::units::Unit;
@@ -21,9 +21,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// `(ids [N, K], fractions [N, K], legend)` of a composition field.
-type CompositionArrays<'py> = (Bound<'py, PyArray2<u16>>, Bound<'py, PyArray2<f64>>, Vec<String>);
+type CompositionArrays<'py> = (
+    Bound<'py, PyArray2<u16>>,
+    Bound<'py, PyArray2<f64>>,
+    Vec<String>,
+);
 
-create_exception!(_core, PlanetError, PyException, "Error raised by the planet engine.");
+create_exception!(
+    _core,
+    PlanetError,
+    PyException,
+    "Error raised by the planet engine."
+);
 
 fn err(e: impl std::fmt::Display) -> PyErr {
     PlanetError::new_err(e.to_string())
@@ -51,17 +60,23 @@ impl PyPlanetConfig {
     /// A built-in preset (see `presets()`).
     #[staticmethod]
     fn preset(name: &str) -> PyResult<Self> {
-        Ok(Self { inner: PlanetConfig::preset(name).map_err(err)? })
+        Ok(Self {
+            inner: PlanetConfig::preset(name).map_err(err)?,
+        })
     }
     /// Parse a TOML planet config.
     #[staticmethod]
     fn from_toml(text: &str) -> PyResult<Self> {
-        Ok(Self { inner: PlanetConfig::from_toml(text).map_err(err)? })
+        Ok(Self {
+            inner: PlanetConfig::from_toml(text).map_err(err)?,
+        })
     }
     /// Load a TOML planet config file (relative overlay paths resolve against it).
     #[staticmethod]
     fn load(path: PathBuf) -> PyResult<Self> {
-        Ok(Self { inner: PlanetConfig::load(&path).map_err(err)? })
+        Ok(Self {
+            inner: PlanetConfig::load(&path).map_err(err)?,
+        })
     }
     fn to_toml(&self) -> String {
         self.inner.to_toml()
@@ -120,7 +135,13 @@ impl PyPlanetConfig {
         self.inner.surface_gravity_m_s2()
     }
     fn __repr__(&self) -> String {
-        format!("PlanetConfig(name={:?}, seed={}, radius_m={}, grid_level={})", self.inner.name, self.inner.seed, self.inner.body.radius_m, self.inner.grid_level())
+        format!(
+            "PlanetConfig(name={:?}, seed={}, radius_m={}, grid_level={})",
+            self.inner.name,
+            self.inner.seed,
+            self.inner.body.radius_m,
+            self.inner.grid_level()
+        )
     }
 }
 
@@ -136,7 +157,12 @@ struct PyWorld {
 
 impl PyWorld {
     fn get_field(&self, name: &str) -> PyResult<&Field> {
-        self.inner.field(name).ok_or_else(|| PyKeyError::new_err(format!("no field '{name}' (have: {})", self.inner.field_names().join(", "))))
+        self.inner.field(name).ok_or_else(|| {
+            PyKeyError::new_err(format!(
+                "no field '{name}' (have: {})",
+                self.inner.field_names().join(", ")
+            ))
+        })
     }
     fn grid(&self) -> &dyn SphereGrid {
         &*self.inner.grid
@@ -150,26 +176,44 @@ impl PyWorld {
     /// stages are loaded instead of recomputed. The GIL is released meanwhile.
     #[staticmethod]
     #[pyo3(signature = (config, threads=None, reuse_from=None, verbose=false))]
-    fn generate(py: Python<'_>, config: &PyPlanetConfig, threads: Option<usize>, reuse_from: Option<PathBuf>, verbose: bool) -> PyResult<Self> {
+    fn generate(
+        py: Python<'_>,
+        config: &PyPlanetConfig,
+        threads: Option<usize>,
+        reuse_from: Option<PathBuf>,
+        verbose: bool,
+    ) -> PyResult<Self> {
         let cfg = config.inner.clone();
         let world = py.detach(move || -> Result<World, String> {
             let log = |s: &str| eprintln!("{s}");
-            let opts = GenerateOptions { reuse_from, log: if verbose { Some(&log) } else { None }, ..Default::default() };
+            let opts = GenerateOptions {
+                reuse_from,
+                log: if verbose { Some(&log) } else { None },
+                ..Default::default()
+            };
             match threads {
                 Some(n) => {
-                    let pool = rayon::ThreadPoolBuilder::new().num_threads(n).build().map_err(|e| e.to_string())?;
-                    pool.install(|| World::generate(cfg, opts)).map_err(|e| e.to_string())
+                    let pool = rayon::ThreadPoolBuilder::new()
+                        .num_threads(n)
+                        .build()
+                        .map_err(|e| e.to_string())?;
+                    pool.install(|| World::generate(cfg, opts))
+                        .map_err(|e| e.to_string())
                 }
                 None => World::generate(cfg, opts).map_err(|e| e.to_string()),
             }
         });
-        Ok(Self { inner: Arc::new(world.map_err(err)?) })
+        Ok(Self {
+            inner: Arc::new(world.map_err(err)?),
+        })
     }
 
     /// Open a saved world directory.
     #[staticmethod]
     fn open(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
-        let w = py.detach(move || World::open(&path).map_err(|e| e.to_string())).map_err(err)?;
+        let w = py
+            .detach(move || World::open(&path).map_err(|e| e.to_string()))
+            .map_err(err)?;
         Ok(Self { inner: Arc::new(w) })
     }
 
@@ -177,12 +221,15 @@ impl PyWorld {
     #[pyo3(signature = (path, overwrite=false))]
     fn save(&self, py: Python<'_>, path: PathBuf, overwrite: bool) -> PyResult<()> {
         let w = self.inner.clone();
-        py.detach(move || w.save(&path, overwrite).map_err(|e| e.to_string())).map_err(err)
+        py.detach(move || w.save(&path, overwrite).map_err(|e| e.to_string()))
+            .map_err(err)
     }
 
     #[getter]
     fn config(&self) -> PyPlanetConfig {
-        PyPlanetConfig { inner: self.inner.config.clone() }
+        PyPlanetConfig {
+            inner: self.inner.config.clone(),
+        }
     }
     #[getter]
     fn radius_m(&self) -> f64 {
@@ -197,7 +244,11 @@ impl PyWorld {
         self.grid().descriptor().level
     }
     fn field_names(&self) -> Vec<String> {
-        self.inner.field_names().into_iter().map(String::from).collect()
+        self.inner
+            .field_names()
+            .into_iter()
+            .map(String::from)
+            .collect()
     }
     fn __contains__(&self, name: &str) -> bool {
         self.inner.field(name).is_some()
@@ -222,6 +273,17 @@ impl PyWorld {
                 d.set_item("legend", c.legend.clone())?;
                 d.set_item("slots", c.slots)?;
             }
+            FieldData::Global(g) => {
+                d.set_item("summary", g.summary(&f.spec.unit))?;
+                if let GlobalValue::Table(t) = g {
+                    let cols = t
+                        .columns
+                        .iter()
+                        .map(|c| (c.name.clone(), c.unit.symbol.clone(), c.description.clone()))
+                        .collect::<Vec<_>>();
+                    d.set_item("columns", cols)?;
+                }
+            }
             _ => {}
         }
         Ok(d)
@@ -236,11 +298,44 @@ impl PyWorld {
             FieldData::Scalar(v) => PyArray1::from_slice(py, v).into_any(),
             FieldData::Vector(v) => {
                 let flat: Vec<f64> = v.iter().flat_map(|p| p.to_array()).collect();
-                Array2::from_shape_vec((v.len(), 3), flat).expect("shape").into_pyarray(py).into_any()
+                Array2::from_shape_vec((v.len(), 3), flat)
+                    .expect("shape")
+                    .into_pyarray(py)
+                    .into_any()
             }
             FieldData::Categorical(c) => PyArray1::from_slice(py, &c.values).into_any(),
             FieldData::Composition(_) => {
-                return Err(PyValueError::new_err(format!("'{name}' is a composition field; use composition('{name}')")));
+                return Err(PyValueError::new_err(format!(
+                    "'{name}' is a composition field; use composition('{name}')"
+                )));
+            }
+            FieldData::Global(_) => {
+                return Err(PyValueError::new_err(format!(
+                    "'{name}' is a planet-wide value; use value('{name}')"
+                )));
+            }
+        })
+    }
+
+    /// A planet-wide value as Python objects: a float (number), str (text),
+    /// dict (map or record), or for tables a dict of column name → NumPy array
+    /// (units under `field_info(name)["columns"]`).
+    fn value<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+        let f = self.get_field(name)?;
+        let g = f.as_global().ok_or_else(|| {
+            PyValueError::new_err(format!("'{name}' is a per-cell field; use field('{name}')"))
+        })?;
+        Ok(match g {
+            GlobalValue::Number(x) => x.into_pyobject(py)?.into_any(),
+            GlobalValue::Text(t) => t.into_pyobject(py)?.into_any(),
+            GlobalValue::Map(m) => m.clone().into_pyobject(py)?.into_any(),
+            GlobalValue::Record(r) => to_py(py, r)?,
+            GlobalValue::Table(t) => {
+                let d = PyDict::new(py);
+                for c in &t.columns {
+                    d.set_item(&c.name, PyArray1::from_slice(py, &c.values))?;
+                }
+                d.into_any()
             }
         })
     }
@@ -249,28 +344,56 @@ impl PyWorld {
     /// indexing `legend` (65535 = empty slot), fractions float64 [N, K].
     fn composition<'py>(&self, py: Python<'py>, name: &str) -> PyResult<CompositionArrays<'py>> {
         let f = self.get_field(name)?;
-        let c = f.as_composition().ok_or_else(|| PyValueError::new_err(format!("'{name}' is not a composition field")))?;
+        let c = f
+            .as_composition()
+            .ok_or_else(|| PyValueError::new_err(format!("'{name}' is not a composition field")))?;
         let n = c.cell_count();
-        let ids = Array2::from_shape_vec((n, c.slots), c.ids.clone()).expect("shape").into_pyarray(py);
-        let fr = Array2::from_shape_vec((n, c.slots), c.fractions.clone()).expect("shape").into_pyarray(py);
+        let ids = Array2::from_shape_vec((n, c.slots), c.ids.clone())
+            .expect("shape")
+            .into_pyarray(py);
+        let fr = Array2::from_shape_vec((n, c.slots), c.fractions.clone())
+            .expect("shape")
+            .into_pyarray(py);
         Ok((ids, fr, c.legend.clone()))
     }
 
     /// Mass fraction of an element in every cell of a mineral composition field.
-    fn element_fraction<'py>(&self, py: Python<'py>, field: &str, symbol: &str) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    fn element_fraction<'py>(
+        &self,
+        py: Python<'py>,
+        field: &str,
+        symbol: &str,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
         let f = self.get_field(field)?;
-        let c = f.as_composition().ok_or_else(|| PyValueError::new_err(format!("'{field}' is not a composition field")))?;
-        Ok(PyArray1::from_vec(py, self.inner.materials.element_fraction_field(c, symbol).map_err(err)?))
+        let c = f.as_composition().ok_or_else(|| {
+            PyValueError::new_err(format!("'{field}' is not a composition field"))
+        })?;
+        Ok(PyArray1::from_vec(
+            py,
+            self.inner
+                .materials
+                .element_fraction_field(c, symbol)
+                .map_err(err)?,
+        ))
     }
 
     /// Element mass fractions of one cell of a mineral composition field.
-    fn cell_elements(&self, field: &str, cell: usize) -> PyResult<std::collections::BTreeMap<String, f64>> {
+    fn cell_elements(
+        &self,
+        field: &str,
+        cell: usize,
+    ) -> PyResult<std::collections::BTreeMap<String, f64>> {
         let f = self.get_field(field)?;
-        let c = f.as_composition().ok_or_else(|| PyValueError::new_err(format!("'{field}' is not a composition field")))?;
+        let c = f.as_composition().ok_or_else(|| {
+            PyValueError::new_err(format!("'{field}' is not a composition field"))
+        })?;
         if cell >= c.cell_count() {
             return Err(PyValueError::new_err("cell out of range"));
         }
-        self.inner.materials.cell_element_fractions(c, cell).map_err(err)
+        self.inner
+            .materials
+            .cell_element_fractions(c, cell)
+            .map_err(err)
     }
 
     // --- grid -------------------------------------------------------------
@@ -279,14 +402,24 @@ impl PyWorld {
     fn positions<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         let p = self.grid().positions();
         let flat: Vec<f64> = p.iter().flat_map(|v| v.to_array()).collect();
-        Array2::from_shape_vec((p.len(), 3), flat).expect("shape").into_pyarray(py)
+        Array2::from_shape_vec((p.len(), 3), flat)
+            .expect("shape")
+            .into_pyarray(py)
     }
     /// Cell centres as (lat, lon) in degrees, two float64 [N] arrays.
-    fn lat_lon<'py>(&self, py: Python<'py>) -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>) {
-        let (lat, lon): (Vec<f64>, Vec<f64>) = self.grid().positions().iter().map(|p| {
-            let ll = p.to_lat_lon();
-            (ll.lat.to_degrees(), ll.lon.to_degrees())
-        }).unzip();
+    fn lat_lon<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>) {
+        let (lat, lon): (Vec<f64>, Vec<f64>) = self
+            .grid()
+            .positions()
+            .iter()
+            .map(|p| {
+                let ll = p.to_lat_lon();
+                (ll.lat.to_degrees(), ll.lon.to_degrees())
+            })
+            .unzip();
         (PyArray1::from_vec(py, lat), PyArray1::from_vec(py, lon))
     }
     /// Cell areas in m².
@@ -295,22 +428,40 @@ impl PyWorld {
         PyArray1::from_vec(py, self.grid().areas().iter().map(|a| a * r2).collect())
     }
     /// CSR neighbour lists: (offsets uint32 [N+1], indices uint32 [M]).
-    fn neighbors<'py>(&self, py: Python<'py>) -> (Bound<'py, PyArray1<u32>>, Bound<'py, PyArray1<u32>>) {
-        (PyArray1::from_slice(py, self.grid().neighbor_offsets()), PyArray1::from_slice(py, self.grid().neighbor_indices()))
+    fn neighbors<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> (Bound<'py, PyArray1<u32>>, Bound<'py, PyArray1<u32>>) {
+        (
+            PyArray1::from_slice(py, self.grid().neighbor_offsets()),
+            PyArray1::from_slice(py, self.grid().neighbor_indices()),
+        )
     }
     /// Index of the cell containing (lat, lon) in degrees.
     fn locate(&self, lat_deg: f64, lon_deg: f64) -> u32 {
-        self.grid().locate(LatLon::from_degrees(lat_deg, lon_deg).to_unit_vector())
+        self.grid()
+            .locate(LatLon::from_degrees(lat_deg, lon_deg).to_unit_vector())
     }
     /// Sample a scalar field at points (degrees), with linear interpolation
     /// (or nearest cell). Accepts sequences; returns float64 [len].
     #[pyo3(signature = (field, lat_deg, lon_deg, nearest=false))]
-    fn sample<'py>(&self, py: Python<'py>, field: &str, lat_deg: Vec<f64>, lon_deg: Vec<f64>, nearest: bool) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    fn sample<'py>(
+        &self,
+        py: Python<'py>,
+        field: &str,
+        lat_deg: Vec<f64>,
+        lon_deg: Vec<f64>,
+        nearest: bool,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
         if lat_deg.len() != lon_deg.len() {
-            return Err(PyValueError::new_err("lat and lon must have the same length"));
+            return Err(PyValueError::new_err(
+                "lat and lon must have the same length",
+            ));
         }
         let f = self.get_field(field)?;
-        let v = f.as_scalar().ok_or_else(|| PyValueError::new_err(format!("'{field}' is not a scalar field")))?;
+        let v = f
+            .as_scalar()
+            .ok_or_else(|| PyValueError::new_err(format!("'{field}' is not a scalar field")))?;
         let g = self.grid();
         let mut hint = 0u32;
         let out = lat_deg
@@ -374,7 +525,10 @@ impl PyWorld {
     /// Render a field to PNG (plus a JSON legend next to it).
     /// `projection` is "map" (equirectangular) or "globe" (orthographic, centred on lat/lon).
     /// `element` renders that element's fraction from a composition field.
-    #[pyo3(signature = (field, path, projection="map", width=2048, colormap="viridis", lat=20.0, lon=0.0, element=None, nearest=false, value_range=None, shade=true))]
+    /// `relief` names an elevation field to multiply the render by shaded
+    /// relief, lit from `sun_azimuth` (degrees clockwise from north) at
+    /// `sun_altitude` degrees, with slopes exaggerated by `exaggeration`.
+    #[pyo3(signature = (field, path, projection="map", width=2048, colormap="viridis", lat=20.0, lon=0.0, element=None, nearest=false, value_range=None, shade=true, relief=None, sun_azimuth=270.0, sun_altitude=20.0, exaggeration=1.0))]
     #[allow(clippy::too_many_arguments)]
     fn export_image(
         &self,
@@ -390,42 +544,96 @@ impl PyWorld {
         nearest: bool,
         value_range: Option<(f64, f64)>,
         shade: bool,
+        relief: Option<String>,
+        sun_azimuth: f64,
+        sun_altitude: f64,
+        exaggeration: f64,
     ) -> PyResult<()> {
         let src = self.get_field(field)?;
         let f: Field = match &element {
             Some(sym) => {
-                let c = src.as_composition().ok_or_else(|| PyValueError::new_err("element= needs a composition field"))?;
-                let v = self.inner.materials.element_fraction_field(c, sym).map_err(err)?;
-                Field::new(FieldSpec::scalar(format!("{field}:{sym}"), Unit::mass_fraction(), format!("{sym} mass fraction")), FieldData::Scalar(v))
+                let c = src
+                    .as_composition()
+                    .ok_or_else(|| PyValueError::new_err("element= needs a composition field"))?;
+                let v = self
+                    .inner
+                    .materials
+                    .element_fraction_field(c, sym)
+                    .map_err(err)?;
+                Field::new(
+                    FieldSpec::scalar(
+                        format!("{field}:{sym}"),
+                        Unit::mass_fraction(),
+                        format!("{sym} mass fraction"),
+                    ),
+                    FieldData::Scalar(v),
+                )
             }
             None => src.clone(),
         };
-        let cmap = Colormap::parse(colormap).ok_or_else(|| PyValueError::new_err("colormap must be viridis, terrain or gray"))?;
+        let cmap = Colormap::parse(colormap)
+            .ok_or_else(|| PyValueError::new_err("colormap must be viridis, terrain or gray"))?;
         let (proj, h) = match projection {
             "map" => (Projection::Equirectangular, width / 2),
-            "globe" => (Projection::Orthographic { center_lat_deg: lat, center_lon_deg: lon }, width),
+            "globe" => (
+                Projection::Orthographic {
+                    center_lat_deg: lat,
+                    center_lon_deg: lon,
+                },
+                width,
+            ),
             _ => return Err(PyValueError::new_err("projection must be 'map' or 'globe'")),
         };
         let opts = RenderOptions {
             projection: proj,
             width,
             height: h,
-            sampling: if nearest { Sampling::Nearest } else { Sampling::Linear },
+            sampling: if nearest {
+                Sampling::Nearest
+            } else {
+                Sampling::Linear
+            },
             colormap: cmap,
             range: value_range.map(|(min, max)| export::Range { min, max }),
             shade,
         };
         let w = self.inner.clone();
+        let sun = export::Sun {
+            azimuth_deg: sun_azimuth,
+            altitude_deg: sun_altitude,
+            exaggeration,
+        };
+        if let Some(name) = &relief {
+            self.get_field(name)?.as_scalar().ok_or_else(|| {
+                PyValueError::new_err(format!("relief needs a scalar field, '{name}' is not"))
+            })?;
+        }
         py.detach(move || -> Result<(), String> {
-            let (img, legend) = export::render_field(&*w.grid, &f, &opts);
+            let (mut img, legend) = export::render_field(&*w.grid, &f, &opts)?;
+            let mut meta = serde_json::to_value(&legend).map_err(|e| e.to_string())?;
+            if let Some(name) = &relief {
+                let elev = w.field(name).and_then(|f| f.as_scalar()).expect("checked");
+                let shade = export::hillshade(&*w.grid, elev, w.radius_m(), sun);
+                export::apply_relief(&*w.grid, &mut img, opts.projection, &shade);
+                meta["relief"] = serde_json::json!({ "field": name, "sun": sun });
+            }
             export::write_png_rgba(&path, &img).map_err(|e| e.to_string())?;
-            export::write_text(&path.with_extension("json"), &serde_json::to_string_pretty(&legend).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+            export::write_text(
+                &path.with_extension("json"),
+                &serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())
         })
         .map_err(err)
     }
 
     fn __repr__(&self) -> String {
-        format!("World(name={:?}, cells={}, fields={:?})", self.inner.config.name, self.grid().cell_count(), self.inner.field_names())
+        format!(
+            "World(name={:?}, cells={}, fields={:?})",
+            self.inner.config.name,
+            self.grid().cell_count(),
+            self.inner.field_names()
+        )
     }
 }
 
@@ -439,13 +647,20 @@ fn presets() -> Vec<&'static str> {
 #[pyfunction]
 #[pyo3(signature = (level, radius_m=6.371e6))]
 fn grid_stats(level: u32, radius_m: f64) -> PyResult<String> {
-    Ok(GeodesicGrid::new(level).map_err(err)?.stats().describe(radius_m))
+    Ok(GeodesicGrid::new(level)
+        .map_err(err)?
+        .stats()
+        .describe(radius_m))
 }
 
 /// Registered process types: list of (name, description).
 #[pyfunction]
 fn processes() -> Vec<(String, String)> {
-    planet_core::process::ProcessRegistry::with_builtin().list().into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    planet_core::process::ProcessRegistry::with_builtin()
+        .list()
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
 }
 
 #[pymodule]

@@ -22,7 +22,9 @@
 
 use super::{CellId, GridDescriptor, InterpStencil, SphereGrid};
 use crate::math::{Vec3, spherical_triangle_solid_angle};
+use rayon::prelude::*;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 pub const ALGORITHM_VERSION: u32 = 1;
 pub const KIND: &str = "geodesic-icosahedral";
@@ -68,7 +70,10 @@ impl GeodesicGrid {
     /// Build the grid at `level` (0 = the icosahedron itself, 12 cells).
     pub fn new(level: u32) -> Result<Self, GridError> {
         if level > MAX_LEVEL {
-            return Err(GridError::LevelTooHigh { level, max: MAX_LEVEL });
+            return Err(GridError::LevelTooHigh {
+                level,
+                max: MAX_LEVEL,
+            });
         }
         let (mut positions, mut triangles) = icosahedron();
         for _ in 0..level {
@@ -80,22 +85,6 @@ impl GeodesicGrid {
     fn from_triangulation(level: u32, positions: Vec<Vec3>, triangles: Vec<[CellId; 3]>) -> Self {
         let n = positions.len();
         debug_assert_eq!(n, cell_count_for_level(level));
-
-        // Triangle adjacency through directed edges.
-        let mut edge_to_tri: HashMap<(u32, u32), (u32, u8)> = HashMap::with_capacity(triangles.len() * 3);
-        for (t, tri) in triangles.iter().enumerate() {
-            for e in 0..3 {
-                edge_to_tri.insert((tri[e], tri[(e + 1) % 3]), (t as u32, e as u8));
-            }
-        }
-        let mut triangle_adjacency = vec![[u32::MAX; 3]; triangles.len()];
-        for (t, tri) in triangles.iter().enumerate() {
-            for e in 0..3 {
-                let (a, b) = (tri[e], tri[(e + 1) % 3]);
-                let (other, _) = edge_to_tri[&(b, a)];
-                triangle_adjacency[t][e] = other;
-            }
-        }
 
         // Incident triangles per vertex (CSR), in increasing triangle order.
         let mut counts = vec![0u32; n + 1];
@@ -116,56 +105,122 @@ impl GeodesicGrid {
             }
         }
 
+        // Triangle adjacency: the triangle across edge a→b is the one incident
+        // to b that holds the directed edge b→a.
+        let incident_of =
+            |v: u32| &incident[counts[v as usize] as usize..counts[v as usize + 1] as usize];
+        let triangle_adjacency: Vec<[u32; 3]> = triangles
+            .par_iter()
+            .map(|tri| {
+                let mut adj = [u32::MAX; 3];
+                for e in 0..3 {
+                    let (a, b) = (tri[e], tri[(e + 1) % 3]);
+                    adj[e] = *incident_of(b)
+                        .iter()
+                        .find(|&&o| {
+                            let ot = triangles[o as usize];
+                            (0..3).any(|k| ot[k] == b && ot[(k + 1) % 3] == a)
+                        })
+                        .expect("closed mesh: every edge has a twin");
+                }
+                adj
+            })
+            .collect();
+
         let circumcenters: Vec<Vec3> = triangles
-            .iter()
+            .par_iter()
             .map(|t| {
-                let (a, b, c) = (positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize]);
+                let (a, b, c) = (
+                    positions[t[0] as usize],
+                    positions[t[1] as usize],
+                    positions[t[2] as usize],
+                );
                 (b - a).cross(c - a).normalize()
             })
             .collect();
 
+        // Per-vertex Voronoi cells, in parallel blocks concatenated in order
+        // (each value is computed exactly as in a sequential pass).
+        struct Block {
+            neighbors: Vec<u32>,
+            face_lengths: Vec<f64>,
+            center_distances: Vec<f64>,
+            areas: Vec<f64>,
+            degrees: Vec<u32>,
+            vertex_triangle: Vec<u32>,
+        }
+        const BLOCK: usize = 4096;
+        let blocks: Vec<Block> = (0..n.div_ceil(BLOCK))
+            .into_par_iter()
+            .map(|b| {
+                let range = b * BLOCK..((b + 1) * BLOCK).min(n);
+                let len = range.len();
+                let mut out = Block {
+                    neighbors: Vec::with_capacity(len * 6),
+                    face_lengths: Vec::with_capacity(len * 6),
+                    center_distances: Vec::with_capacity(len * 6),
+                    areas: Vec::with_capacity(len),
+                    degrees: Vec::with_capacity(len),
+                    vertex_triangle: Vec::with_capacity(len),
+                };
+                let mut fan: Vec<(u32, u32, u32)> = Vec::with_capacity(8); // (triangle, a, b) with v→a→b CCW
+                for v in range {
+                    let v = v as u32;
+                    fan.clear();
+                    for &t in incident_of(v) {
+                        let tri = triangles[t as usize];
+                        let i = tri.iter().position(|&x| x == v).expect("incident");
+                        fan.push((t, tri[(i + 1) % 3], tri[(i + 2) % 3]));
+                    }
+                    // Chain the fan CCW starting from the lowest-index triangle: next.a == current.b.
+                    let m = fan.len();
+                    for i in 0..m - 1 {
+                        let want = fan[i].2;
+                        let j = (i + 1..m)
+                            .find(|&j| fan[j].1 == want)
+                            .expect("closed triangle fan");
+                        fan.swap(i + 1, j);
+                    }
+                    debug_assert_eq!(fan[m - 1].2, fan[0].1, "fan must close");
+                    out.vertex_triangle.push(fan[0].0);
+
+                    let p = positions[v as usize];
+                    let mut area = 0.0;
+                    for i in 0..m {
+                        let (t_prev, _, _) = fan[(i + m - 1) % m];
+                        let (t_cur, a, _) = fan[i];
+                        let c_prev = circumcenters[t_prev as usize];
+                        let c_cur = circumcenters[t_cur as usize];
+                        out.neighbors.push(a);
+                        out.face_lengths.push(c_prev.angle_to(c_cur));
+                        out.center_distances.push(p.angle_to(positions[a as usize]));
+                        let c_next = circumcenters[fan[(i + 1) % m].0 as usize];
+                        area += spherical_triangle_solid_angle(p, c_cur, c_next);
+                    }
+                    out.areas.push(area);
+                    out.degrees.push(m as u32);
+                }
+                out
+            })
+            .collect();
+
+        let total: usize = blocks.iter().map(|b| b.neighbors.len()).sum();
         let mut offsets = Vec::with_capacity(n + 1);
-        let mut neighbors = Vec::with_capacity(n * 6);
-        let mut face_lengths = Vec::with_capacity(n * 6);
-        let mut center_distances = Vec::with_capacity(n * 6);
+        let mut neighbors = Vec::with_capacity(total);
+        let mut face_lengths = Vec::with_capacity(total);
+        let mut center_distances = Vec::with_capacity(total);
         let mut areas = Vec::with_capacity(n);
         let mut vertex_triangle = Vec::with_capacity(n);
         offsets.push(0u32);
-
-        let mut fan: Vec<(u32, u32, u32)> = Vec::with_capacity(8); // (triangle, a, b) with v→a→b CCW
-        for v in 0..n as u32 {
-            let inc = &incident[counts[v as usize] as usize..counts[v as usize + 1] as usize];
-            fan.clear();
-            for &t in inc {
-                let tri = triangles[t as usize];
-                let i = tri.iter().position(|&x| x == v).expect("incident");
-                fan.push((t, tri[(i + 1) % 3], tri[(i + 2) % 3]));
+        for b in blocks {
+            for d in b.degrees {
+                offsets.push(offsets.last().expect("non-empty") + d);
             }
-            // Chain the fan CCW starting from the lowest-index triangle: next.a == current.b.
-            let m = fan.len();
-            for i in 0..m - 1 {
-                let want = fan[i].2;
-                let j = (i + 1..m).find(|&j| fan[j].1 == want).expect("closed triangle fan");
-                fan.swap(i + 1, j);
-            }
-            debug_assert_eq!(fan[m - 1].2, fan[0].1, "fan must close");
-            vertex_triangle.push(fan[0].0);
-
-            let p = positions[v as usize];
-            let mut area = 0.0;
-            for i in 0..m {
-                let (t_prev, _, _) = fan[(i + m - 1) % m];
-                let (t_cur, a, _) = fan[i];
-                let c_prev = circumcenters[t_prev as usize];
-                let c_cur = circumcenters[t_cur as usize];
-                neighbors.push(a);
-                face_lengths.push(c_prev.angle_to(c_cur));
-                center_distances.push(p.angle_to(positions[a as usize]));
-                let c_next = circumcenters[fan[(i + 1) % m].0 as usize];
-                area += spherical_triangle_solid_angle(p, c_cur, c_next);
-            }
-            areas.push(area);
-            offsets.push(neighbors.len() as u32);
+            neighbors.extend(b.neighbors);
+            face_lengths.extend(b.face_lengths);
+            center_distances.extend(b.center_distances);
+            areas.extend(b.areas);
+            vertex_triangle.extend(b.vertex_triangle);
         }
 
         Self {
@@ -321,8 +376,15 @@ impl SphereGrid for GeodesicGrid {
         let wb = p.dot(c.cross(a)).max(0.0);
         let wc = p.dot(a.cross(b)).max(0.0);
         let s = wa + wb + wc;
-        let weights = if s > 0.0 { [wa / s, wb / s, wc / s] } else { [1.0, 0.0, 0.0] };
-        InterpStencil { cells: tri, weights }
+        let weights = if s > 0.0 {
+            [wa / s, wb / s, wc / s]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        InterpStencil {
+            cells: tri,
+            weights,
+        }
     }
 }
 
@@ -366,7 +428,9 @@ fn icosahedron() -> (Vec<Vec3>, Vec<[u32; 3]>) {
     positions[11] = -Vec3::Z;
 
     // Faces: all vertex triples that are pairwise nearest neighbours.
-    let edge_dot = positions[0].dot(positions[1]).max(positions[0].dot(positions[2]));
+    let edge_dot = positions[0]
+        .dot(positions[1])
+        .max(positions[0].dot(positions[2]));
     let is_edge = |i: usize, j: usize| (positions[i].dot(positions[j]) - edge_dot).abs() < 1e-9;
     let mut triangles = Vec::with_capacity(20);
     for i in 0..12 {
@@ -392,8 +456,32 @@ fn icosahedron() -> (Vec<Vec3>, Vec<[u32; 3]>) {
 
 /// One level of 4-to-1 midpoint subdivision. New vertices are appended in the
 /// order triangles are visited, so indices are deterministic.
+/// Hasher for vertex-pair keys: one multiply-xorshift (SplitMix64 finaliser)
+/// instead of SipHash. Keys are trusted, so no DoS resistance is needed, and
+/// the map's iteration order is never used, so numbering does not depend on it.
+#[derive(Default)]
+struct EdgeHasher(u64);
+
+impl Hasher for EdgeHasher {
+    fn finish(&self) -> u64 {
+        let mut z = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 << 8) | b as u64;
+        }
+    }
+    fn write_u32(&mut self, x: u32) {
+        self.0 = (self.0 << 32) | x as u64;
+    }
+}
+
 fn subdivide(positions: &mut Vec<Vec3>, triangles: &mut Vec<[u32; 3]>) {
-    let mut midpoint: HashMap<(u32, u32), u32> = HashMap::with_capacity(triangles.len() * 3 / 2);
+    let mut midpoint: HashMap<(u32, u32), u32, BuildHasherDefault<EdgeHasher>> =
+        HashMap::with_capacity_and_hasher(triangles.len() * 3 / 2, Default::default());
     let mut get_mid = |a: u32, b: u32, positions: &mut Vec<Vec3>| -> u32 {
         let key = if a < b { (a, b) } else { (b, a) };
         *midpoint.entry(key).or_insert_with(|| {
@@ -423,7 +511,11 @@ mod tests {
 
     fn random_unit(rng: &mut SplitMix64) -> Vec3 {
         loop {
-            let v = Vec3::new(rng.range_f64(-1.0, 1.0), rng.range_f64(-1.0, 1.0), rng.range_f64(-1.0, 1.0));
+            let v = Vec3::new(
+                rng.range_f64(-1.0, 1.0),
+                rng.range_f64(-1.0, 1.0),
+                rng.range_f64(-1.0, 1.0),
+            );
             let l2 = v.length_squared();
             if l2 > 1e-6 && l2 <= 1.0 {
                 return v.normalize();
@@ -439,7 +531,11 @@ mod tests {
             assert_eq!(n, cell_count_for_level(level));
             let f = g.triangles().len();
             let e = g.neighbor_indices().len() / 2;
-            assert_eq!(n as i64 - e as i64 + f as i64, 2, "Euler characteristic, level {level}");
+            assert_eq!(
+                n as i64 - e as i64 + f as i64,
+                2,
+                "Euler characteristic, level {level}"
+            );
             let st = g.stats();
             assert_eq!(st.cells_by_neighbor_count[5], 12);
             assert_eq!(st.cells_by_neighbor_count[6], n - 12);
@@ -481,7 +577,11 @@ mod tests {
             let g = GeodesicGrid::new(level).unwrap();
             let pos = g.positions();
             for tri in g.triangles() {
-                let (a, b, c) = (pos[tri[0] as usize], pos[tri[1] as usize], pos[tri[2] as usize]);
+                let (a, b, c) = (
+                    pos[tri[0] as usize],
+                    pos[tri[1] as usize],
+                    pos[tri[2] as usize],
+                );
                 let nrm = (b - a).cross(c - a);
                 for &v in tri {
                     for &nb in g.neighbors(v) {
@@ -502,7 +602,10 @@ mod tests {
             let g = GeodesicGrid::new(level).unwrap();
             assert!(g.areas().iter().all(|&a| a > 0.0));
             let total = stable_sum(g.areas().iter().copied());
-            assert!((total - 4.0 * PI).abs() < 1e-11, "level {level}: total {total}");
+            assert!(
+                (total - 4.0 * PI).abs() < 1e-11,
+                "level {level}: total {total}"
+            );
         }
     }
 
@@ -524,7 +627,10 @@ mod tests {
         }
         // Divergence theorem check: Σ_faces (ℓ·d)/2 equals Σ area · 2 for a Voronoi
         // tessellation in the flat limit; on the sphere it holds to discretization error.
-        let lhs = stable_sum((0..g.neighbor_indices().len()).map(|k| g.face_lengths()[k] * g.center_distances()[k] / 4.0));
+        let lhs = stable_sum(
+            (0..g.neighbor_indices().len())
+                .map(|k| g.face_lengths()[k] * g.center_distances()[k] / 4.0),
+        );
         let rhs = stable_sum(g.areas().iter().copied());
         assert!(((lhs - rhs) / rhs).abs() < 1e-2, "lhs {lhs} rhs {rhs}");
     }
@@ -534,7 +640,10 @@ mod tests {
         let coarse = GeodesicGrid::new(4).unwrap();
         let fine = GeodesicGrid::new(6).unwrap();
         for i in 0..coarse.cell_count() {
-            assert_eq!(coarse.positions()[i].to_array().map(f64::to_bits), fine.positions()[i].to_array().map(f64::to_bits));
+            assert_eq!(
+                coarse.positions()[i].to_array().map(f64::to_bits),
+                fine.positions()[i].to_array().map(f64::to_bits)
+            );
         }
     }
 
@@ -568,12 +677,23 @@ mod tests {
             assert!((sum - 1.0).abs() < 1e-12);
             assert!(s.weights.iter().all(|&w| (0.0..=1.0).contains(&w)));
             // p lies inside the triangle of its stencil.
-            let (a, b, c) = (g.positions()[s.cells[0] as usize], g.positions()[s.cells[1] as usize], g.positions()[s.cells[2] as usize]);
-            assert!(p.dot(a.cross(b)) >= -1e-15 && p.dot(b.cross(c)) >= -1e-15 && p.dot(c.cross(a)) >= -1e-15);
+            let (a, b, c) = (
+                g.positions()[s.cells[0] as usize],
+                g.positions()[s.cells[1] as usize],
+                g.positions()[s.cells[2] as usize],
+            );
+            assert!(
+                p.dot(a.cross(b)) >= -1e-15
+                    && p.dot(b.cross(c)) >= -1e-15
+                    && p.dot(c.cross(a)) >= -1e-15
+            );
         }
         for c in (0..g.cell_count() as u32).step_by(31) {
             let s = g.interpolation_stencil(g.positions()[c as usize]);
-            let w: f64 = (0..3).filter(|&i| s.cells[i] == c).map(|i| s.weights[i]).sum();
+            let w: f64 = (0..3)
+                .filter(|&i| s.cells[i] == c)
+                .map(|i| s.weights[i])
+                .sum();
             assert!((w - 1.0).abs() < 1e-12);
         }
     }
@@ -583,7 +703,11 @@ mod tests {
         // Moving a tiny step must change an interpolated smooth field only a little,
         // including across triangle edges.
         let g = GeodesicGrid::new(3).unwrap();
-        let values: Vec<f64> = g.positions().iter().map(|p| p.x + 2.0 * p.y - p.z).collect();
+        let values: Vec<f64> = g
+            .positions()
+            .iter()
+            .map(|p| p.x + 2.0 * p.y - p.z)
+            .collect();
         let mut rng = SplitMix64::new(4);
         for _ in 0..2000 {
             let p = random_unit(&mut rng);

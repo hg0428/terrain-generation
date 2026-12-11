@@ -437,6 +437,7 @@ dependencies = [
  "planet-core",
  "rayon",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

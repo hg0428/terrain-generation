@@ -56,6 +56,28 @@ impl SplitMix64 {
 }
 
 /// The SplitMix64 output finalizer; also a good stateless 64-bit integer hash.
+impl SplitMix64 {
+    /// Standard normal deviate (Box–Muller; uses deterministic libm functions).
+    pub fn gaussian(&mut self) -> f64 {
+        let u1 = 1.0 - self.next_f64(); // (0, 1]
+        let u2 = self.next_f64();
+        crate::math::det::pow(-2.0 * crate::math::det::ln(u1), 0.5)
+            * crate::math::det::cos(crate::math::TAU * u2)
+    }
+
+    /// Point uniformly distributed on the unit sphere.
+    pub fn unit_vector(&mut self) -> crate::math::Vec3 {
+        let z = self.range_f64(-1.0, 1.0);
+        let phi = self.range_f64(0.0, crate::math::TAU);
+        let r = (1.0 - z * z).max(0.0).sqrt();
+        crate::math::Vec3::new(
+            r * crate::math::det::cos(phi),
+            r * crate::math::det::sin(phi),
+            z,
+        )
+    }
+}
+
 #[inline]
 pub fn mix64(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);

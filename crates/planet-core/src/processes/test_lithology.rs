@@ -60,7 +60,12 @@ fn default_highland_material() -> String {
     "granite".into()
 }
 fn default_lowland() -> Vec<String> {
-    vec!["limestone".into(), "shale".into(), "sandstone".into(), "andesite".into()]
+    vec![
+        "limestone".into(),
+        "shale".into(),
+        "sandstone".into(),
+        "andesite".into(),
+    ]
 }
 fn default_slots() -> usize {
     8
@@ -73,13 +78,19 @@ pub struct TestLithology {
 pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
     let p: Params = parse_params(TYPE_NAME, v)?;
     if p.lowland.is_empty() {
-        return Err(ProcessError::InvalidParams(format!("{TYPE_NAME}: lowland needs at least one material")));
+        return Err(ProcessError::InvalidParams(format!(
+            "{TYPE_NAME}: lowland needs at least one material"
+        )));
     }
     if !(1..=32).contains(&p.slots) {
-        return Err(ProcessError::InvalidParams(format!("{TYPE_NAME}: slots must be 1–32")));
+        return Err(ProcessError::InvalidParams(format!(
+            "{TYPE_NAME}: slots must be 1–32"
+        )));
     }
     if !(p.sea_level_m.is_finite() && p.highland_m.is_finite() && p.highland_m > p.sea_level_m) {
-        return Err(ProcessError::InvalidParams(format!("{TYPE_NAME}: need finite sea_level_m < highland_m")));
+        return Err(ProcessError::InvalidParams(format!(
+            "{TYPE_NAME}: need finite sea_level_m < highland_m"
+        )));
     }
     Ok(Box::new(TestLithology { p }))
 }
@@ -108,11 +119,20 @@ impl Process for TestLithology {
         serde_json::to_value(&self.p).expect("serializable")
     }
     fn inputs(&self) -> Vec<FieldSpec> {
-        vec![FieldSpec::scalar(&self.p.elevation, Unit::meter(), "Surface elevation")]
+        vec![FieldSpec::scalar(
+            &self.p.elevation,
+            Unit::meter(),
+            "Surface elevation",
+        )]
     }
     fn outputs(&self) -> Vec<FieldSpec> {
         vec![
-            FieldSpec::new(&self.p.material_output, FieldKind::Categorical, Unit::dimensionless(), "Placeholder surface material"),
+            FieldSpec::new(
+                &self.p.material_output,
+                FieldKind::Categorical,
+                Unit::dimensionless(),
+                "Placeholder surface material",
+            ),
             FieldSpec::new(
                 &self.p.composition_output,
                 FieldKind::Composition,
@@ -128,9 +148,9 @@ impl Process for TestLithology {
         let mats = ids
             .iter()
             .map(|id| {
-                ctx.materials
-                    .material(id)
-                    .ok_or_else(|| ProcessError::Failed(format!("{TYPE_NAME}: unknown material '{id}'")))
+                ctx.materials.material(id).ok_or_else(|| {
+                    ProcessError::Failed(format!("{TYPE_NAME}: unknown material '{id}'"))
+                })
             })
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -147,16 +167,33 @@ impl Process for TestLithology {
                 m.def
                     .minerals
                     .iter()
-                    .map(|(mid, &w)| (legend.iter().position(|l| l == mid).expect("in legend") as u16, w))
+                    .map(|(mid, &w)| {
+                        (
+                            legend.iter().position(|l| l == mid).expect("in legend") as u16,
+                            w,
+                        )
+                    })
                     .collect()
             })
             .collect();
 
-        let bands = Fbm3::new(ctx.seed, FbmParams { octaves: 4, frequency: 3.0, ..FbmParams::default() });
+        let bands = Fbm3::new(
+            ctx.seed,
+            FbmParams {
+                octaves: 4,
+                frequency: 3.0,
+                ..FbmParams::default()
+            },
+        );
         let n = ctx.grid.cell_count();
         let lowland_start = 2usize;
         let lowland_count = ids.len() - lowland_start;
-        let noise: Vec<f64> = ctx.grid.positions().iter().map(|&p| bands.sample(p)).collect();
+        let noise: Vec<f64> = ctx
+            .grid
+            .positions()
+            .iter()
+            .map(|&p| bands.sample(p))
+            .collect();
         // Band thresholds at noise quantiles over lowland cells, so each lowland
         // material covers a similar share. Sorting with total_cmp is deterministic.
         let mut lowland_noise: Vec<f64> = (0..n)
@@ -165,7 +202,12 @@ impl Process for TestLithology {
             .collect();
         lowland_noise.sort_by(f64::total_cmp);
         let thresholds: Vec<f64> = (1..lowland_count)
-            .map(|i| lowland_noise.get(i * lowland_noise.len() / lowland_count).copied().unwrap_or(0.0))
+            .map(|i| {
+                lowland_noise
+                    .get(i * lowland_noise.len() / lowland_count)
+                    .copied()
+                    .unwrap_or(0.0)
+            })
             .collect();
         let mut categories = vec![0u32; n];
         let mut comp = CompositionField::new(n, self.p.slots, legend);
@@ -180,7 +222,9 @@ impl Process for TestLithology {
                 lowland_start + thresholds.iter().filter(|&&t| noise[c] >= t).count()
             };
             categories[c] = k as u32;
-            let dropped = comp.set_cell(c, &mixtures[k]).map_err(|e| ProcessError::Failed(e.to_string()))?;
+            let dropped = comp
+                .set_cell(c, &mixtures[k])
+                .map_err(|e| ProcessError::Failed(e.to_string()))?;
             worst_truncation = worst_truncation.max(dropped);
         }
         if worst_truncation > 0.0 {
@@ -191,7 +235,10 @@ impl Process for TestLithology {
             )));
         }
         Ok(vec![
-            FieldData::Categorical(CategoricalField { values: categories, labels: ids }),
+            FieldData::Categorical(CategoricalField {
+                values: categories,
+                labels: ids,
+            }),
             FieldData::Composition(comp),
         ])
     }

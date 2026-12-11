@@ -18,7 +18,9 @@ use crate::field::{Field, FieldError, FieldSpec};
 use crate::grid::SphereGrid;
 use crate::material::MaterialDatabase;
 use crate::math::NeumaierSum;
-use crate::process::{ConservationLaw, Inputs, Process, ProcessContext, ProcessError, ProcessRegistry};
+use crate::process::{
+    ConservationLaw, Inputs, Process, ProcessContext, ProcessError, ProcessRegistry,
+};
 use crate::rng::derive_seed;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -26,7 +28,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// Version of the hashing scheme and on-disk layout. Bump to invalidate all caches.
-pub const ENGINE_FORMAT_VERSION: u32 = 1;
+pub const ENGINE_FORMAT_VERSION: u32 = 2;
 
 /// A pipeline stage: an id plus a process instance.
 pub struct Stage {
@@ -122,25 +124,41 @@ impl MemoryCache {
 }
 impl StageCache for MemoryCache {
     fn get(&mut self, stage_hash: &str, _: &[FieldSpec]) -> Option<Vec<Field>> {
-        self.entries.get(stage_hash).map(|v| v.iter().map(|f| (**f).clone()).collect())
+        self.entries
+            .get(stage_hash)
+            .map(|v| v.iter().map(|f| (**f).clone()).collect())
     }
     fn put(&mut self, stage_hash: &str, outputs: &[Arc<Field>]) {
-        self.entries.insert(stage_hash.to_string(), outputs.to_vec());
+        self.entries
+            .insert(stage_hash.to_string(), outputs.to_vec());
     }
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum PipelineError {
+    #[error("{0}")]
+    Config(String),
     #[error("stage id '{0}' is used more than once")]
     DuplicateStage(String),
-    #[error("stage '{stage}': '{name}' is not a valid name (use lowercase letters, digits and '_', starting with a letter)")]
+    #[error(
+        "stage '{stage}': '{name}' is not a valid name (use lowercase letters, digits and '_', starting with a letter)"
+    )]
     InvalidName { stage: String, name: String },
     #[error("field '{field}' is produced by both stage '{first}' and stage '{second}'")]
-    DuplicateOutput { field: String, first: String, second: String },
+    DuplicateOutput {
+        field: String,
+        first: String,
+        second: String,
+    },
     #[error("stage '{stage}' needs field '{field}', which no stage produces")]
     MissingInput { stage: String, field: String },
     #[error("stage '{stage}' expects field '{field}' as {expected}, but it is produced as {found}")]
-    SpecMismatch { stage: String, field: String, expected: String, found: String },
+    SpecMismatch {
+        stage: String,
+        field: String,
+        expected: String,
+        found: String,
+    },
     #[error("the pipeline has a dependency cycle through stages: {0:?}")]
     Cycle(Vec<String>),
     #[error("cannot create stage '{stage}': {source}")]
@@ -148,28 +166,47 @@ pub enum PipelineError {
     #[error("stage '{stage}' failed: {source}")]
     Process { stage: String, source: ProcessError },
     #[error("stage '{stage}' returned {actual} outputs, but declares {expected}")]
-    OutputCount { stage: String, expected: usize, actual: usize },
+    OutputCount {
+        stage: String,
+        expected: usize,
+        actual: usize,
+    },
     #[error("stage '{stage}' produced an invalid field '{field}': {source}")]
-    InvalidOutput { stage: String, field: String, source: FieldError },
+    InvalidOutput {
+        stage: String,
+        field: String,
+        source: FieldError,
+    },
     #[error(
         "stage '{stage}' violated a conservation law: ∫in = {}, ∫out = {}, relative error {:.3e}",
         report.input_integral, report.output_integral, report.relative_error
     )]
-    Conservation { stage: String, report: ConservationReport },
+    Conservation {
+        stage: String,
+        report: ConservationReport,
+    },
 }
 
 impl Pipeline {
     /// Build the pipeline described by a planet config (or the default pipeline
     /// when the config lists no stages).
-    pub fn from_config(cfg: &PlanetConfig, registry: &ProcessRegistry) -> Result<Self, PipelineError> {
-        let specs: Vec<StageConfig> =
-            if cfg.stages.is_empty() { crate::processes::default_stages() } else { cfg.stages.clone() };
+    pub fn from_config(
+        cfg: &PlanetConfig,
+        registry: &ProcessRegistry,
+    ) -> Result<Self, PipelineError> {
+        let specs: Vec<StageConfig> = cfg
+            .resolved_stages()
+            .map_err(|e| PipelineError::Config(e.to_string()))?;
         let mut stages = Vec::with_capacity(specs.len());
         for s in specs {
             let params = serde_json::to_value(&s.params).expect("TOML tables convert to JSON");
-            let process = registry
-                .create(&s.process, params)
-                .map_err(|e| PipelineError::Create { stage: s.id.clone(), source: e })?;
+            let process =
+                registry
+                    .create(&s.process, params)
+                    .map_err(|e| PipelineError::Create {
+                        stage: s.id.clone(),
+                        source: e,
+                    })?;
             stages.push(Stage { id: s.id, process });
         }
         Self::new(stages)
@@ -180,14 +217,20 @@ impl Pipeline {
         let mut seen = BTreeMap::new();
         for (i, s) in stages.iter().enumerate() {
             if !is_valid_name(&s.id) {
-                return Err(PipelineError::InvalidName { stage: s.id.clone(), name: s.id.clone() });
+                return Err(PipelineError::InvalidName {
+                    stage: s.id.clone(),
+                    name: s.id.clone(),
+                });
             }
             if seen.insert(s.id.clone(), i).is_some() {
                 return Err(PipelineError::DuplicateStage(s.id.clone()));
             }
             for spec in s.process.inputs().iter().chain(s.process.outputs().iter()) {
                 if !is_valid_name(&spec.name) {
-                    return Err(PipelineError::InvalidName { stage: s.id.clone(), name: spec.name.clone() });
+                    return Err(PipelineError::InvalidName {
+                        stage: s.id.clone(),
+                        name: spec.name.clone(),
+                    });
                 }
             }
         }
@@ -210,7 +253,10 @@ impl Pipeline {
         for (i, s) in stages.iter().enumerate() {
             for want in s.process.inputs() {
                 let Some((j, have)) = producers.get(&want.name) else {
-                    return Err(PipelineError::MissingInput { stage: s.id.clone(), field: want.name.clone() });
+                    return Err(PipelineError::MissingInput {
+                        stage: s.id.clone(),
+                        field: want.name.clone(),
+                    });
                 };
                 if want.kind != have.kind || want.unit != have.unit {
                     return Err(PipelineError::SpecMismatch {
@@ -231,7 +277,10 @@ impl Pipeline {
         let mut order = Vec::with_capacity(stages.len());
         while order.len() < stages.len() {
             let Some(next) = (0..stages.len()).find(|&i| !done[i] && remaining[i] == 0) else {
-                let stuck = (0..stages.len()).filter(|&i| !done[i]).map(|i| stages[i].id.clone()).collect();
+                let stuck = (0..stages.len())
+                    .filter(|&i| !done[i])
+                    .map(|i| stages[i].id.clone())
+                    .collect();
                 return Err(PipelineError::Cycle(stuck));
             };
             done[next] = true;
@@ -250,7 +299,11 @@ impl Pipeline {
     }
 
     /// Run all stages in order.
-    pub fn run(&self, env: &RunEnv, cache: &mut dyn StageCache) -> Result<PipelineOutput, PipelineError> {
+    pub fn run(
+        &self,
+        env: &RunEnv,
+        cache: &mut dyn StageCache,
+    ) -> Result<PipelineOutput, PipelineError> {
         let mut fields: BTreeMap<String, FieldRecord> = BTreeMap::new();
         let mut records = Vec::with_capacity(self.order.len());
         let physical = serde_json::to_string(&env.planet.physical_params_json()).expect("json");
@@ -287,11 +340,14 @@ impl Pipeline {
             let stage_hash = h.finalize().to_hex().to_string();
 
             let started = Instant::now();
-            let (outputs, cache_hit): (Vec<Field>, bool) = match cache.get(&stage_hash, &out_specs) {
+            let (outputs, cache_hit): (Vec<Field>, bool) = match cache.get(&stage_hash, &out_specs)
+            {
                 Some(cached) if cached.len() == out_specs.len() => (cached, true),
                 _ => {
-                    let input_map: BTreeMap<String, &Field> =
-                        in_specs.iter().map(|s| (s.name.clone(), &*fields[&s.name].field)).collect();
+                    let input_map: BTreeMap<String, &Field> = in_specs
+                        .iter()
+                        .map(|s| (s.name.clone(), &*fields[&s.name].field))
+                        .collect();
                     let ctx = ProcessContext {
                         grid: env.grid,
                         planet: env.planet,
@@ -299,9 +355,12 @@ impl Pipeline {
                         seed,
                         stage_id: &stage.id,
                     };
-                    let data = p
-                        .run(&ctx, &Inputs::new(input_map))
-                        .map_err(|e| PipelineError::Process { stage: stage.id.clone(), source: e })?;
+                    let data = p.run(&ctx, &Inputs::new(input_map)).map_err(|e| {
+                        PipelineError::Process {
+                            stage: stage.id.clone(),
+                            source: e,
+                        }
+                    })?;
                     if data.len() != out_specs.len() {
                         return Err(PipelineError::OutputCount {
                             stage: stage.id.clone(),
@@ -309,25 +368,38 @@ impl Pipeline {
                             actual: data.len(),
                         });
                     }
-                    (out_specs.iter().cloned().zip(data).map(|(s, d)| Field::new(s, d)).collect(), false)
+                    (
+                        out_specs
+                            .iter()
+                            .cloned()
+                            .zip(data)
+                            .map(|(s, d)| Field::new(s, d))
+                            .collect(),
+                        false,
+                    )
                 }
             };
             let duration_s = started.elapsed().as_secs_f64();
 
             // Verify every output, cached or not.
             for (f, spec) in outputs.iter().zip(&out_specs) {
-                if f.spec.kind != spec.kind || f.spec.unit != spec.unit || f.spec.name != spec.name {
+                if f.spec.kind != spec.kind || f.spec.unit != spec.unit || f.spec.name != spec.name
+                {
                     return Err(PipelineError::InvalidOutput {
                         stage: stage.id.clone(),
                         field: spec.name.clone(),
-                        source: FieldError::KindMismatch { expected: spec.kind, actual: f.spec.kind },
+                        source: FieldError::KindMismatch {
+                            expected: spec.kind,
+                            actual: f.spec.kind,
+                        },
                     });
                 }
-                f.validate(env.grid.cell_count()).map_err(|e| PipelineError::InvalidOutput {
-                    stage: stage.id.clone(),
-                    field: spec.name.clone(),
-                    source: e,
-                })?;
+                f.validate(env.grid.cell_count())
+                    .map_err(|e| PipelineError::InvalidOutput {
+                        stage: stage.id.clone(),
+                        field: spec.name.clone(),
+                        source: e,
+                    })?;
             }
             let outputs: Vec<Arc<Field>> = outputs.into_iter().map(Arc::new).collect();
             if !cache_hit {
@@ -339,7 +411,10 @@ impl Pipeline {
             for law in p.conservation_laws() {
                 let report = check_law(&law, env, &fields, &outputs)?;
                 if !report.passed {
-                    return Err(PipelineError::Conservation { stage: stage.id.clone(), report });
+                    return Err(PipelineError::Conservation {
+                        stage: stage.id.clone(),
+                        report,
+                    });
                 }
                 reports.push(report);
             }
@@ -380,7 +455,10 @@ impl Pipeline {
                 conservation: reports,
             });
         }
-        Ok(PipelineOutput { fields, stages: records })
+        Ok(PipelineOutput {
+            fields,
+            stages: records,
+        })
     }
 }
 
@@ -395,7 +473,8 @@ pub struct Pipeline {
 pub fn is_valid_name(s: &str) -> bool {
     s.len() <= 64
         && s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn hash_str(h: &mut blake3::Hasher, s: &str) {
@@ -419,33 +498,138 @@ fn check_law(
     fields: &BTreeMap<String, FieldRecord>,
     outputs: &[Arc<Field>],
 ) -> Result<ConservationReport, PipelineError> {
+    let bad = |m: String| PipelineError::Process {
+        stage: "conservation".into(),
+        source: ProcessError::Failed(m),
+    };
+    // A name refers to this stage's outputs first, then to earlier fields.
+    let find = |name: &str| -> Option<Arc<Field>> {
+        outputs
+            .iter()
+            .find(|f| f.spec.name == name)
+            .cloned()
+            .or_else(|| fields.get(name).map(|r| r.field.clone()))
+    };
     match law {
-        ConservationLaw::ScalarIntegral { input, output, rel_tolerance } => {
-            let find_in = fields.get(input).map(|r| r.field.clone());
-            let find_out = outputs.iter().find(|f| &f.spec.name == output).cloned();
-            let (Some(fi), Some(fo)) = (find_in, find_out) else {
-                return Err(PipelineError::Process {
-                    stage: "conservation".into(),
-                    source: ProcessError::Failed(format!("conservation law refers to unknown fields '{input}' / '{output}'")),
-                });
+        ConservationLaw::ScalarIntegral {
+            input,
+            output,
+            rel_tolerance,
+        } => {
+            let (Some(fi), Some(fo)) = (find(input), find(output)) else {
+                return Err(bad(format!(
+                    "conservation law refers to unknown fields '{input}' / '{output}'"
+                )));
             };
             let (Some(vi), Some(vo)) = (fi.as_scalar(), fo.as_scalar()) else {
-                return Err(PipelineError::Process {
-                    stage: "conservation".into(),
-                    source: ProcessError::Failed("ScalarIntegral needs scalar fields".into()),
-                });
+                return Err(bad("ScalarIntegral needs scalar fields".into()));
             };
             let r = env.planet.body.radius_m;
             let a = scalar_integral(env.grid, r, vi);
             let b = scalar_integral(env.grid, r, vo);
             // Relative to the integral of |input| so a near-zero net integral of a
             // signed field does not blow the error up.
-            let scale = scalar_integral(env.grid, r, &vi.iter().map(|x| x.abs()).collect::<Vec<_>>()).max(f64::MIN_POSITIVE);
+            let scale =
+                scalar_integral(env.grid, r, &vi.iter().map(|x| x.abs()).collect::<Vec<_>>())
+                    .max(f64::MIN_POSITIVE);
             let rel = (b - a).abs() / scale;
             Ok(ConservationReport {
                 law: law.clone(),
                 input_integral: a,
                 output_integral: b,
+                relative_error: rel,
+                passed: rel <= *rel_tolerance,
+            })
+        }
+        ConservationLaw::ScalarBalance {
+            input,
+            terms,
+            rel_tolerance,
+        } => {
+            let scalar = |name: &str| -> Result<Arc<Field>, PipelineError> {
+                let f = find(name).ok_or_else(|| {
+                    bad(format!("conservation law refers to unknown field '{name}'"))
+                })?;
+                if f.as_scalar().is_none() {
+                    return Err(bad(format!(
+                        "ScalarBalance needs scalar fields, '{name}' is not one"
+                    )));
+                }
+                Ok(f)
+            };
+            let r = env.planet.body.radius_m;
+            let fi = scalar(input)?;
+            let vi = fi.as_scalar().expect("checked");
+            let a = scalar_integral(env.grid, r, vi);
+            let mut b = NeumaierSum::new();
+            for (name, coefficient) in terms {
+                let f = scalar(name)?;
+                b.add(coefficient * scalar_integral(env.grid, r, f.as_scalar().expect("checked")));
+            }
+            let b = b.value();
+            let scale =
+                scalar_integral(env.grid, r, &vi.iter().map(|x| x.abs()).collect::<Vec<_>>())
+                    .max(f64::MIN_POSITIVE);
+            let rel = (b - a).abs() / scale;
+            Ok(ConservationReport {
+                law: law.clone(),
+                input_integral: a,
+                output_integral: b,
+                relative_error: rel,
+                passed: rel <= *rel_tolerance,
+            })
+        }
+        ConservationLaw::MapSum {
+            input,
+            outputs: parts,
+            rel_tolerance,
+        } => {
+            let map_of = |name: &str| -> Result<BTreeMap<String, f64>, PipelineError> {
+                let f = find(name).ok_or_else(|| {
+                    bad(format!("conservation law refers to unknown value '{name}'"))
+                })?;
+                f.as_global()
+                    .and_then(|g| g.as_map())
+                    .cloned()
+                    .ok_or_else(|| {
+                        bad(format!(
+                            "MapSum needs planet-wide maps, '{name}' is not one"
+                        ))
+                    })
+            };
+            let total_in = map_of(input)?;
+            let part_maps = parts
+                .iter()
+                .map(|p| map_of(p))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut keys: std::collections::BTreeSet<&String> = total_in.keys().collect();
+            for m in &part_maps {
+                keys.extend(m.keys());
+            }
+            let sum_abs = |m: &BTreeMap<String, f64>| {
+                let mut s = NeumaierSum::new();
+                m.values().for_each(|v| s.add(v.abs()));
+                s.value()
+            };
+            let scale = sum_abs(&total_in).max(f64::MIN_POSITIVE);
+            let mut worst: f64 = 0.0;
+            let mut out_total = NeumaierSum::new();
+            for k in keys {
+                let mut s = NeumaierSum::new();
+                for m in &part_maps {
+                    let v = m.get(k).copied().unwrap_or(0.0);
+                    s.add(v);
+                    out_total.add(v);
+                }
+                worst = worst.max((s.value() - total_in.get(k).copied().unwrap_or(0.0)).abs());
+            }
+            let mut in_total = NeumaierSum::new();
+            total_in.values().for_each(|v| in_total.add(*v));
+            let rel = worst / scale;
+            Ok(ConservationReport {
+                law: law.clone(),
+                input_integral: in_total.value(),
+                output_integral: out_total.value(),
                 relative_error: rel,
                 passed: rel <= *rel_tolerance,
             })
@@ -488,13 +672,21 @@ mod tests {
         fn conservation_laws(&self) -> Vec<ConservationLaw> {
             self.law.iter().cloned().collect()
         }
-        fn run(&self, ctx: &ProcessContext, inputs: &Inputs) -> Result<Vec<FieldData>, ProcessError> {
+        fn run(
+            &self,
+            ctx: &ProcessContext,
+            inputs: &Inputs,
+        ) -> Result<Vec<FieldData>, ProcessError> {
             self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let base = match self.ins.first() {
                 Some(s) => inputs.scalar(&s.name)?.to_vec(),
                 None => vec![0.0; ctx.grid.cell_count()],
             };
-            Ok(self.outs.iter().map(|_| FieldData::Scalar(base.iter().map(|x| x + self.value).collect())).collect())
+            Ok(self
+                .outs
+                .iter()
+                .map(|_| FieldData::Scalar(base.iter().map(|x| x + self.value).collect()))
+                .collect())
         }
     }
 
@@ -502,7 +694,15 @@ mod tests {
         FieldSpec::scalar(n, Unit::meter(), "")
     }
 
-    fn fake(name: &'static str, ins: &[&str], outs: &[&str], value: f64) -> (Box<dyn Process>, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    fn fake(
+        name: &'static str,
+        ins: &[&str],
+        outs: &[&str],
+        value: f64,
+    ) -> (
+        Box<dyn Process>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
         let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         (
             Box::new(Fake {
@@ -518,29 +718,48 @@ mod tests {
     }
 
     fn stage(id: &str, p: Box<dyn Process>) -> Stage {
-        Stage { id: id.into(), process: p }
+        Stage {
+            id: id.into(),
+            process: p,
+        }
     }
 
     fn env_parts() -> (GeodesicGrid, PlanetConfig, MaterialDatabase) {
-        (GeodesicGrid::new(2).unwrap(), PlanetConfig::preset("small-test").unwrap(), MaterialDatabase::builtin())
+        (
+            GeodesicGrid::new(2).unwrap(),
+            PlanetConfig::preset("small-test").unwrap(),
+            MaterialDatabase::builtin(),
+        )
     }
 
     #[test]
     fn build_errors() {
         let (a, _) = fake("t.a", &[], &["x"], 1.0);
         let (b, _) = fake("t.b", &[], &["x"], 1.0);
-        assert!(matches!(Pipeline::new(vec![stage("a", a), stage("b", b)]), Err(PipelineError::DuplicateOutput { .. })));
+        assert!(matches!(
+            Pipeline::new(vec![stage("a", a), stage("b", b)]),
+            Err(PipelineError::DuplicateOutput { .. })
+        ));
 
         let (a, _) = fake("t.a", &["missing"], &["x"], 1.0);
-        assert!(matches!(Pipeline::new(vec![stage("a", a)]), Err(PipelineError::MissingInput { .. })));
+        assert!(matches!(
+            Pipeline::new(vec![stage("a", a)]),
+            Err(PipelineError::MissingInput { .. })
+        ));
 
         let (a, _) = fake("t.a", &["y"], &["x"], 1.0);
         let (b, _) = fake("t.b", &["x"], &["y"], 1.0);
-        assert!(matches!(Pipeline::new(vec![stage("a", a), stage("b", b)]), Err(PipelineError::Cycle(_))));
+        assert!(matches!(
+            Pipeline::new(vec![stage("a", a), stage("b", b)]),
+            Err(PipelineError::Cycle(_))
+        ));
 
         let (a, _) = fake("t.a", &[], &["x"], 1.0);
         let (b, _) = fake("t.b", &[], &["y"], 1.0);
-        assert!(matches!(Pipeline::new(vec![stage("s", a), stage("s", b)]), Err(PipelineError::DuplicateStage(_))));
+        assert!(matches!(
+            Pipeline::new(vec![stage("s", a), stage("s", b)]),
+            Err(PipelineError::DuplicateStage(_))
+        ));
 
         // Unit mismatch.
         let (a, _) = fake("t.a", &[], &["x"], 1.0);
@@ -553,7 +772,10 @@ mod tests {
             law: None,
             runs,
         });
-        assert!(matches!(Pipeline::new(vec![stage("a", a), stage("b", b)]), Err(PipelineError::SpecMismatch { .. })));
+        assert!(matches!(
+            Pipeline::new(vec![stage("a", a), stage("b", b)]),
+            Err(PipelineError::SpecMismatch { .. })
+        ));
     }
 
     #[test]
@@ -562,7 +784,17 @@ mod tests {
         let (b, _) = fake("t.b", &["x"], &["y"], 2.0);
         let (a, _) = fake("t.a", &[], &["x"], 1.0);
         let p = Pipeline::new(vec![stage("b", b), stage("a", a)]).unwrap();
-        let out = p.run(&RunEnv { grid: &g, planet: &cfg, materials: &db, log: None }, &mut NoCache).unwrap();
+        let out = p
+            .run(
+                &RunEnv {
+                    grid: &g,
+                    planet: &cfg,
+                    materials: &db,
+                    log: None,
+                },
+                &mut NoCache,
+            )
+            .unwrap();
         assert_eq!(out.stages[0].id, "a");
         assert_eq!(out.fields["y"].field.as_scalar().unwrap()[0], 3.0);
     }
@@ -570,16 +802,26 @@ mod tests {
     #[test]
     fn caching_reruns_only_changed_stage_and_downstream() {
         let (g, cfg, db) = env_parts();
-        let env = RunEnv { grid: &g, planet: &cfg, materials: &db, log: None };
+        let env = RunEnv {
+            grid: &g,
+            planet: &cfg,
+            materials: &db,
+            log: None,
+        };
         let mut cache = MemoryCache::new();
 
         let build = |v_b: f64| {
             let (a, ra) = fake("t.a", &[], &["x"], 1.0);
             let (b, rb) = fake("t.b", &["x"], &["y"], v_b);
             let (c, rc) = fake("t.c", &["y"], &["z"], 1.0);
-            (Pipeline::new(vec![stage("a", a), stage("b", b), stage("c", c)]).unwrap(), [ra, rb, rc])
+            (
+                Pipeline::new(vec![stage("a", a), stage("b", b), stage("c", c)]).unwrap(),
+                [ra, rb, rc],
+            )
         };
-        let count = |r: &std::sync::Arc<std::sync::atomic::AtomicUsize>| r.load(std::sync::atomic::Ordering::SeqCst);
+        let count = |r: &std::sync::Arc<std::sync::atomic::AtomicUsize>| {
+            r.load(std::sync::atomic::Ordering::SeqCst)
+        };
 
         let (p, runs) = build(2.0);
         let first = p.run(&env, &mut cache).unwrap();
@@ -589,7 +831,10 @@ mod tests {
         let again = p.run(&env, &mut cache).unwrap();
         assert_eq!(runs.iter().map(count).collect::<Vec<_>>(), vec![0, 0, 0]);
         assert!(again.stages.iter().all(|s| s.cache_hit));
-        assert_eq!(first.fields["z"].data_checksum, again.fields["z"].data_checksum);
+        assert_eq!(
+            first.fields["z"].data_checksum,
+            again.fields["z"].data_checksum
+        );
 
         let (p, runs) = build(5.0); // change the middle stage only
         let changed = p.run(&env, &mut cache).unwrap();
@@ -609,11 +854,25 @@ mod tests {
             ins: vec![spec("x")],
             outs: vec![spec("y")],
             value: 0.5,
-            law: Some(ConservationLaw::ScalarIntegral { input: "x".into(), output: "y".into(), rel_tolerance: 1e-9 }),
+            law: Some(ConservationLaw::ScalarIntegral {
+                input: "x".into(),
+                output: "y".into(),
+                rel_tolerance: 1e-9,
+            }),
             runs,
         });
         let p = Pipeline::new(vec![stage("a", a), stage("leaky", leaky)]).unwrap();
-        let err = p.run(&RunEnv { grid: &g, planet: &cfg, materials: &db, log: None }, &mut NoCache).unwrap_err();
+        let err = p
+            .run(
+                &RunEnv {
+                    grid: &g,
+                    planet: &cfg,
+                    materials: &db,
+                    log: None,
+                },
+                &mut NoCache,
+            )
+            .unwrap_err();
         assert!(matches!(err, PipelineError::Conservation { .. }), "{err}");
     }
 
@@ -636,7 +895,11 @@ mod tests {
             fn outputs(&self) -> Vec<FieldSpec> {
                 vec![FieldSpec::new("x", FieldKind::Scalar, Unit::meter(), "")]
             }
-            fn run(&self, ctx: &ProcessContext, _: &Inputs) -> Result<Vec<FieldData>, ProcessError> {
+            fn run(
+                &self,
+                ctx: &ProcessContext,
+                _: &Inputs,
+            ) -> Result<Vec<FieldData>, ProcessError> {
                 let mut v = vec![0.0; ctx.grid.cell_count()];
                 v[7] = f64::NAN;
                 Ok(vec![FieldData::Scalar(v)])
@@ -644,7 +907,17 @@ mod tests {
         }
         let (g, cfg, db) = env_parts();
         let p = Pipeline::new(vec![stage("n", Box::new(Nan))]).unwrap();
-        let err = p.run(&RunEnv { grid: &g, planet: &cfg, materials: &db, log: None }, &mut NoCache).unwrap_err();
+        let err = p
+            .run(
+                &RunEnv {
+                    grid: &g,
+                    planet: &cfg,
+                    materials: &db,
+                    log: None,
+                },
+                &mut NoCache,
+            )
+            .unwrap_err();
         assert!(err.to_string().contains("cell 7"), "{err}");
     }
 
@@ -654,12 +927,33 @@ mod tests {
         let g = GeodesicGrid::new(4).unwrap();
         let db = MaterialDatabase::builtin();
         let p = Pipeline::from_config(&cfg, &ProcessRegistry::with_builtin()).unwrap();
-        let out = p.run(&RunEnv { grid: &g, planet: &cfg, materials: &db, log: None }, &mut NoCache).unwrap();
-        for name in ["elevation_raw", "elevation", "surface_material", "surface_minerals"] {
+        let out = p
+            .run(
+                &RunEnv {
+                    grid: &g,
+                    planet: &cfg,
+                    materials: &db,
+                    log: None,
+                },
+                &mut NoCache,
+            )
+            .unwrap();
+        for name in [
+            "core_elements",
+            "tectonic_regime",
+            "crust_thickness",
+            "elevation_dry",
+            "elevation",
+            "water_depth",
+        ] {
             assert!(out.fields.contains_key(name), "{name}");
         }
-        let smoothing = out.stages.iter().find(|s| s.id == "smoothing").unwrap();
-        assert!(smoothing.conservation[0].passed);
-        assert!(smoothing.conservation[0].relative_error < 1e-12);
+        let diff = out
+            .stages
+            .iter()
+            .find(|s| s.id == "differentiation")
+            .unwrap();
+        assert!(diff.conservation[0].passed);
+        assert!(diff.conservation[0].relative_error < 1e-12);
     }
 }

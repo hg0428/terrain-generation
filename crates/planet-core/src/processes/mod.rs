@@ -1,6 +1,12 @@
 //! Built-in process types.
 //!
-//! Milestone 1 ships infrastructure processes plus **placeholders**:
+//! Planet formation and structure (milestone 2): `core.differentiation`,
+//! `core.tectonic_regime`, `core.tectonics`, `core.isostasy`,
+//! `core.crust_lithology`, `core.surface_history`, `core.ocean`,
+//! `core.crust_budget`.
+//!
+//! Milestone 1 infrastructure processes and **placeholders** (kept for tests
+//! and experiments; no longer in the default pipeline):
 //!
 //! - `core.test_noise` (placeholder): 3D fractal noise "elevation". Replaced by
 //!   tectonics and landscape evolution in milestones 2–3.
@@ -10,7 +16,17 @@
 //!   A real building block (hillslope creep, heat conduction, smoothing) and the
 //!   first process with a checked conservation law.
 
+pub mod budget;
+pub mod differentiation;
 pub mod diffusion;
+pub mod flexure;
+pub mod isostasy;
+pub mod lithology;
+pub mod ocean;
+pub mod optics;
+pub mod regime;
+pub mod surface_history;
+pub mod tectonics;
 pub mod test_lithology;
 pub mod test_noise;
 
@@ -18,32 +34,93 @@ use crate::config::StageConfig;
 use crate::process::ProcessRegistry;
 
 pub fn register_builtin(r: &mut ProcessRegistry) {
-    r.register(test_noise::TYPE_NAME, test_noise::DESCRIPTION, test_noise::factory).expect("unique");
-    r.register(diffusion::TYPE_NAME, diffusion::DESCRIPTION, diffusion::factory).expect("unique");
-    r.register(test_lithology::TYPE_NAME, test_lithology::DESCRIPTION, test_lithology::factory).expect("unique");
+    r.register(
+        test_noise::TYPE_NAME,
+        test_noise::DESCRIPTION,
+        test_noise::factory,
+    )
+    .expect("unique");
+    r.register(
+        diffusion::TYPE_NAME,
+        diffusion::DESCRIPTION,
+        diffusion::factory,
+    )
+    .expect("unique");
+    r.register(
+        test_lithology::TYPE_NAME,
+        test_lithology::DESCRIPTION,
+        test_lithology::factory,
+    )
+    .expect("unique");
+    r.register(
+        differentiation::TYPE_NAME,
+        differentiation::DESCRIPTION,
+        differentiation::factory,
+    )
+    .expect("unique");
+    r.register(regime::TYPE_NAME, regime::DESCRIPTION, regime::factory)
+        .expect("unique");
+    r.register(
+        tectonics::TYPE_NAME,
+        tectonics::DESCRIPTION,
+        tectonics::factory,
+    )
+    .expect("unique");
+    r.register(
+        isostasy::TYPE_NAME,
+        isostasy::DESCRIPTION,
+        isostasy::factory,
+    )
+    .expect("unique");
+    r.register(ocean::TYPE_NAME, ocean::DESCRIPTION, ocean::factory)
+        .expect("unique");
+    r.register(
+        lithology::TYPE_NAME,
+        lithology::DESCRIPTION,
+        lithology::factory,
+    )
+    .expect("unique");
+    r.register(optics::TYPE_NAME, optics::DESCRIPTION, optics::factory)
+        .expect("unique");
+    r.register(
+        surface_history::TYPE_NAME,
+        surface_history::DESCRIPTION,
+        surface_history::factory,
+    )
+    .expect("unique");
+    r.register(budget::TYPE_NAME, budget::DESCRIPTION, budget::factory)
+        .expect("unique");
 }
 
-/// The pipeline used when a planet config lists no stages: placeholder terrain,
-/// smoothed by diffusion, with placeholder rock types.
+/// The pipeline used when a planet config lists no stages (milestone 2):
+/// planet formation, tectonic regime, a kinematic tectonic snapshot,
+/// isostasy and the ocean. Every stage takes its planet-specific behaviour
+/// from the config's physical sections; `stage_params` tweaks parameters.
 pub fn default_stages() -> Vec<StageConfig> {
-    let table = |s: &str| -> toml::Table { toml::from_str(s).expect("valid default params") };
+    let stage = |id: &str, process: &str, params: &str| StageConfig {
+        id: id.into(),
+        process: process.into(),
+        params: toml::from_str(params).expect("valid default params"),
+    };
     vec![
-        StageConfig {
-            id: "terrain_noise".into(),
-            process: test_noise::TYPE_NAME.into(),
-            params: table("output = \"elevation_raw\"\namplitude_m = 8000.0\noffset_m = -400.0\n"),
-        },
-        StageConfig {
-            id: "smoothing".into(),
-            process: diffusion::TYPE_NAME.into(),
-            params: table(
-                "input = \"elevation_raw\"\noutput = \"elevation\"\nunit = \"m\"\ndiffusivity_m2_s = 1.0\nsmoothing_length_m = 30000.0\n",
-            ),
-        },
-        StageConfig {
-            id: "lithology".into(),
-            process: test_lithology::TYPE_NAME.into(),
-            params: table("elevation = \"elevation\"\n"),
-        },
+        stage("differentiation", differentiation::TYPE_NAME, ""),
+        stage("regime", regime::TYPE_NAME, ""),
+        stage("tectonics", tectonics::TYPE_NAME, ""),
+        stage("isostasy", isostasy::TYPE_NAME, ""),
+        // Bedrock first; the surface history (impacts, lava) then produces the
+        // surface material and minerals.
+        stage(
+            "lithology",
+            lithology::TYPE_NAME,
+            "rename = { surface_material = \"bedrock_material\", surface_minerals = \"bedrock_minerals\" }",
+        ),
+        stage("surface_history", surface_history::TYPE_NAME, ""),
+        stage("space_weathering", optics::TYPE_NAME, ""),
+        stage(
+            "ocean",
+            ocean::TYPE_NAME,
+            "rename = { elevation_dry = \"elevation_resurfaced\" }",
+        ),
+        stage("budget", budget::TYPE_NAME, ""),
     ]
 }

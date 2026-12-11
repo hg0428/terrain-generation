@@ -21,12 +21,19 @@
 //! <world>/fields/<composition>/         group  (attributes.legend, slots)
 //!                         .../ids       [N, K] uint16   (65535 = empty slot)
 //!                         .../fractions [N, K] float64
+//! <world>/fields/<global>/              group  planet-wide value in attributes.value
+//!                                              (number, text, map or record)
+//! <world>/fields/<global table>/        group  attributes.columns = [{name, unit, description}]
+//!                         .../<column>  [rows] float64
 //! ```
 //!
 //! Saving is atomic: the world is written to a temporary sibling directory and
 //! renamed into place, so a crash never leaves a half-written world.
 
-use crate::field::{CategoricalField, CompositionField, Field, FieldData, FieldKind, FieldSpec};
+use crate::field::{
+    CategoricalField, Column, CompositionField, Field, FieldData, FieldKind, FieldSpec,
+    GlobalValue, Table,
+};
 use crate::grid::SphereGrid;
 use crate::math::Vec3;
 use crate::pipeline::{ENGINE_FORMAT_VERSION, FieldRecord, StageCache, StageRecord};
@@ -45,7 +52,10 @@ pub const ZSTD_LEVEL: i32 = 3;
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("i/o error at {path}: {source}")]
-    Io { path: String, source: std::io::Error },
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("{path} is not a planet world: {reason}")]
     NotAWorld { path: String, reason: String },
     #[error("{0} already exists (pass overwrite to replace it)")]
@@ -57,7 +67,10 @@ pub enum StoreError {
 }
 
 fn io(path: &Path) -> impl Fn(std::io::Error) -> StoreError + '_ {
-    move |e| StoreError::Io { path: path.display().to_string(), source: e }
+    move |e| StoreError::Io {
+        path: path.display().to_string(),
+        source: e,
+    }
 }
 
 /// Manifest stored in the root group's `attributes.planet_engine`.
@@ -135,14 +148,28 @@ fn write_json(path: &Path, v: &Value) -> Result<(), StoreError> {
 
 fn write_group(dir: &Path, attributes: Value) -> Result<(), StoreError> {
     std::fs::create_dir_all(dir).map_err(io(dir))?;
-    write_json(&dir.join("zarr.json"), &json!({ "zarr_format": 3, "node_type": "group", "attributes": attributes }))
+    write_json(
+        &dir.join("zarr.json"),
+        &json!({ "zarr_format": 3, "node_type": "group", "attributes": attributes }),
+    )
 }
 
 /// Write a row-major array of `rows × cols` elements, given as little-endian bytes.
-fn write_array(dir: &Path, dtype: Dtype, rows: usize, cols: Option<usize>, le_bytes: &[u8], attributes: Value) -> Result<(), StoreError> {
+fn write_array(
+    dir: &Path,
+    dtype: Dtype,
+    rows: usize,
+    cols: Option<usize>,
+    le_bytes: &[u8],
+    attributes: Value,
+) -> Result<(), StoreError> {
     let width = cols.unwrap_or(1);
     let row_bytes = width * dtype.size();
-    assert_eq!(le_bytes.len(), rows * row_bytes, "array byte length mismatch");
+    assert_eq!(
+        le_bytes.len(),
+        rows * row_bytes,
+        "array byte length mismatch"
+    );
     std::fs::create_dir_all(dir).map_err(io(dir))?;
     let shape: Vec<usize> = match cols {
         Some(c) => vec![rows, c],
@@ -202,37 +229,65 @@ fn write_array(dir: &Path, dtype: Dtype, rows: usize, cols: Option<usize>, le_by
 /// Read an array written by [`write_array`] (or any Zarr v3 writer using the
 /// same subset: regular chunks over rows, `bytes` little-endian, optional `zstd`).
 /// Returns `(rows, cols, little-endian bytes, attributes)`.
-fn read_array(dir: &Path, expect: Dtype) -> Result<(usize, Option<usize>, Vec<u8>, Value), StoreError> {
+fn read_array(
+    dir: &Path,
+    expect: Dtype,
+) -> Result<(usize, Option<usize>, Vec<u8>, Value), StoreError> {
     let meta_path = dir.join("zarr.json");
     let text = std::fs::read_to_string(&meta_path).map_err(io(&meta_path))?;
-    let meta: Value = serde_json::from_str(&text)
-        .map_err(|e| StoreError::Corrupt { path: meta_path.display().to_string(), reason: e.to_string() })?;
-    let unsupported = |r: &str| StoreError::Unsupported { path: dir.display().to_string(), reason: r.to_string() };
+    let meta: Value = serde_json::from_str(&text).map_err(|e| StoreError::Corrupt {
+        path: meta_path.display().to_string(),
+        reason: e.to_string(),
+    })?;
+    let unsupported = |r: &str| StoreError::Unsupported {
+        path: dir.display().to_string(),
+        reason: r.to_string(),
+    };
     if meta["zarr_format"] != 3 || meta["node_type"] != "array" {
         return Err(unsupported("not a Zarr v3 array"));
     }
-    let dtype = meta["data_type"].as_str().and_then(Dtype::parse).ok_or_else(|| unsupported("data type"))?;
+    let dtype = meta["data_type"]
+        .as_str()
+        .and_then(Dtype::parse)
+        .ok_or_else(|| unsupported("data type"))?;
     if dtype != expect {
-        return Err(unsupported(&format!("expected {}, found {}", expect.name(), dtype.name())));
+        return Err(unsupported(&format!(
+            "expected {}, found {}",
+            expect.name(),
+            dtype.name()
+        )));
     }
-    let shape: Vec<usize> = serde_json::from_value(meta["shape"].clone()).map_err(|_| unsupported("shape"))?;
+    let shape: Vec<usize> =
+        serde_json::from_value(meta["shape"].clone()).map_err(|_| unsupported("shape"))?;
     let chunk: Vec<usize> =
-        serde_json::from_value(meta["chunk_grid"]["configuration"]["chunk_shape"].clone()).map_err(|_| unsupported("chunk shape"))?;
-    if meta["chunk_grid"]["name"] != "regular" || shape.is_empty() || shape.len() > 2 || chunk.len() != shape.len() {
+        serde_json::from_value(meta["chunk_grid"]["configuration"]["chunk_shape"].clone())
+            .map_err(|_| unsupported("chunk shape"))?;
+    if meta["chunk_grid"]["name"] != "regular"
+        || shape.is_empty()
+        || shape.len() > 2
+        || chunk.len() != shape.len()
+    {
         return Err(unsupported("only regular 1D/2D chunk grids are supported"));
     }
     if shape.len() == 2 && chunk[1] != shape[1] {
         return Err(unsupported("2D arrays must be chunked along rows only"));
     }
-    let sep = meta["chunk_key_encoding"]["configuration"]["separator"].as_str().unwrap_or("/");
+    let sep = meta["chunk_key_encoding"]["configuration"]["separator"]
+        .as_str()
+        .unwrap_or("/");
     if meta["chunk_key_encoding"]["name"] != "default" || sep != "/" {
-        return Err(unsupported("only the default chunk key encoding with '/' is supported"));
+        return Err(unsupported(
+            "only the default chunk key encoding with '/' is supported",
+        ));
     }
-    let codecs = meta["codecs"].as_array().ok_or_else(|| unsupported("codecs"))?;
+    let codecs = meta["codecs"]
+        .as_array()
+        .ok_or_else(|| unsupported("codecs"))?;
     let mut zstd_on = false;
     for (i, c) in codecs.iter().enumerate() {
         match (i, c["name"].as_str()) {
-            (0, Some("bytes")) if c["configuration"]["endian"] == "little" || dtype.size() == 1 => {}
+            (0, Some("bytes")) if c["configuration"]["endian"] == "little" || dtype.size() == 1 => {
+            }
             (1, Some("zstd")) => zstd_on = true,
             _ => return Err(unsupported(&format!("codec {c}"))),
         }
@@ -254,17 +309,23 @@ fn read_array(dir: &Path, expect: Dtype) -> Result<(usize, Option<usize>, Vec<u8
         let raw = std::fs::read(&path).map_err(io(&path))?;
         let expected = chunk_rows * row_bytes;
         let bytes = if zstd_on {
-            zstd::bulk::decompress(&raw, expected)
-                .map_err(|e| StoreError::Corrupt { path: path.display().to_string(), reason: e.to_string() })?
+            zstd::bulk::decompress(&raw, expected).map_err(|e| StoreError::Corrupt {
+                path: path.display().to_string(),
+                reason: e.to_string(),
+            })?
         } else {
             raw
         };
         if bytes.len() != expected {
-            return Err(StoreError::Corrupt { path: path.display().to_string(), reason: "wrong chunk size".into() });
+            return Err(StoreError::Corrupt {
+                path: path.display().to_string(),
+                reason: "wrong chunk size".into(),
+            });
         }
         let start = ci * chunk_rows;
         let end = (start + chunk_rows).min(rows);
-        out[start * row_bytes..end * row_bytes].copy_from_slice(&bytes[..(end - start) * row_bytes]);
+        out[start * row_bytes..end * row_bytes]
+            .copy_from_slice(&bytes[..(end - start) * row_bytes]);
     }
     Ok((rows, cols, out, meta["attributes"].clone()))
 }
@@ -279,13 +340,19 @@ fn u16s_to_bytes(v: &[u16]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 fn bytes_to_f64s(b: &[u8]) -> Vec<f64> {
-    b.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().expect("8"))).collect()
+    b.chunks_exact(8)
+        .map(|c| f64::from_le_bytes(c.try_into().expect("8")))
+        .collect()
 }
 fn bytes_to_u32s(b: &[u8]) -> Vec<u32> {
-    b.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().expect("4"))).collect()
+    b.chunks_exact(4)
+        .map(|c| u32::from_le_bytes(c.try_into().expect("4")))
+        .collect()
 }
 fn bytes_to_u16s(b: &[u8]) -> Vec<u16> {
-    b.chunks_exact(2).map(|c| u16::from_le_bytes(c.try_into().expect("2"))).collect()
+    b.chunks_exact(2)
+        .map(|c| u16::from_le_bytes(c.try_into().expect("2")))
+        .collect()
 }
 
 /// BLAKE3 of grid positions (as little-endian f64 triples).
@@ -305,16 +372,36 @@ pub fn positions_checksum(grid: &dyn SphereGrid) -> String {
 
 fn write_field(fields_dir: &Path, f: &Field) -> Result<(), StoreError> {
     let dir = fields_dir.join(&f.spec.name);
-    let attrs = json!({ "kind": f.spec.kind, "unit": f.spec.unit, "description": f.spec.description });
+    let attrs =
+        json!({ "kind": f.spec.kind, "unit": f.spec.unit, "description": f.spec.description });
     match &f.data {
-        FieldData::Scalar(v) => write_array(&dir, Dtype::F64, v.len(), None, &f64s_to_bytes(v.iter().copied()), attrs),
-        FieldData::Vector(v) => {
-            write_array(&dir, Dtype::F64, v.len(), Some(3), &f64s_to_bytes(v.iter().flat_map(|p| p.to_array())), attrs)
-        }
+        FieldData::Scalar(v) => write_array(
+            &dir,
+            Dtype::F64,
+            v.len(),
+            None,
+            &f64s_to_bytes(v.iter().copied()),
+            attrs,
+        ),
+        FieldData::Vector(v) => write_array(
+            &dir,
+            Dtype::F64,
+            v.len(),
+            Some(3),
+            &f64s_to_bytes(v.iter().flat_map(|p| p.to_array())),
+            attrs,
+        ),
         FieldData::Categorical(c) => {
             let mut a = attrs;
             a["labels"] = json!(c.labels);
-            write_array(&dir, Dtype::U32, c.values.len(), None, &u32s_to_bytes(&c.values), a)
+            write_array(
+                &dir,
+                Dtype::U32,
+                c.values.len(),
+                None,
+                &u32s_to_bytes(&c.values),
+                a,
+            )
         }
         FieldData::Composition(c) => {
             let mut a = attrs;
@@ -323,15 +410,60 @@ fn write_field(fields_dir: &Path, f: &Field) -> Result<(), StoreError> {
             a["empty_slot_id"] = json!(crate::field::EMPTY_SLOT);
             write_group(&dir, a)?;
             let n = c.cell_count();
-            write_array(&dir.join("ids"), Dtype::U16, n, Some(c.slots), &u16s_to_bytes(&c.ids), json!({}))?;
-            write_array(&dir.join("fractions"), Dtype::F64, n, Some(c.slots), &f64s_to_bytes(c.fractions.iter().copied()), json!({}))
+            write_array(
+                &dir.join("ids"),
+                Dtype::U16,
+                n,
+                Some(c.slots),
+                &u16s_to_bytes(&c.ids),
+                json!({}),
+            )?;
+            write_array(
+                &dir.join("fractions"),
+                Dtype::F64,
+                n,
+                Some(c.slots),
+                &f64s_to_bytes(c.fractions.iter().copied()),
+                json!({}),
+            )
+        }
+        FieldData::Global(GlobalValue::Table(t)) => {
+            let mut a = attrs;
+            a["global_type"] = json!("table");
+            a["rows"] = json!(t.rows());
+            a["columns"] =
+                json!(t
+                .columns
+                .iter()
+                .map(|c| json!({ "name": c.name, "unit": c.unit, "description": c.description }))
+                .collect::<Vec<_>>());
+            write_group(&dir, a)?;
+            for c in &t.columns {
+                write_array(
+                    &dir.join(&c.name),
+                    Dtype::F64,
+                    c.values.len(),
+                    None,
+                    &f64s_to_bytes(c.values.iter().copied()),
+                    json!({ "unit": c.unit.symbol }),
+                )?;
+            }
+            Ok(())
+        }
+        FieldData::Global(g) => {
+            let mut a = attrs;
+            a["global"] = serde_json::to_value(g).expect("json");
+            write_group(&dir, a)
         }
     }
 }
 
 fn read_field(fields_dir: &Path, name: &str, entry: &FieldEntry) -> Result<Field, StoreError> {
     let dir = fields_dir.join(name);
-    let corrupt = |r: &str| StoreError::Corrupt { path: dir.display().to_string(), reason: r.to_string() };
+    let corrupt = |r: &str| StoreError::Corrupt {
+        path: dir.display().to_string(),
+        reason: r.to_string(),
+    };
     let data = match entry.kind {
         FieldKind::Scalar => {
             let (_, cols, b, _) = read_array(&dir, Dtype::F64)?;
@@ -345,30 +477,88 @@ fn read_field(fields_dir: &Path, name: &str, entry: &FieldEntry) -> Result<Field
             if cols != Some(3) {
                 return Err(corrupt("vector field must be [N, 3]"));
             }
-            FieldData::Vector(bytes_to_f64s(&b).chunks_exact(3).map(|c| Vec3::new(c[0], c[1], c[2])).collect())
+            FieldData::Vector(
+                bytes_to_f64s(&b)
+                    .chunks_exact(3)
+                    .map(|c| Vec3::new(c[0], c[1], c[2]))
+                    .collect(),
+            )
         }
         FieldKind::Categorical => {
             let (_, _, b, attrs) = read_array(&dir, Dtype::U32)?;
-            let labels: Vec<String> = serde_json::from_value(attrs["labels"].clone()).map_err(|_| corrupt("labels"))?;
-            FieldData::Categorical(CategoricalField { values: bytes_to_u32s(&b), labels })
+            let labels: Vec<String> =
+                serde_json::from_value(attrs["labels"].clone()).map_err(|_| corrupt("labels"))?;
+            FieldData::Categorical(CategoricalField {
+                values: bytes_to_u32s(&b),
+                labels,
+            })
         }
         FieldKind::Composition => {
             let meta_path = dir.join("zarr.json");
             let text = std::fs::read_to_string(&meta_path).map_err(io(&meta_path))?;
             let meta: Value = serde_json::from_str(&text).map_err(|e| corrupt(&e.to_string()))?;
-            let legend: Vec<String> =
-                serde_json::from_value(meta["attributes"]["legend"].clone()).map_err(|_| corrupt("legend"))?;
-            let slots = meta["attributes"]["slots"].as_u64().ok_or_else(|| corrupt("slots"))? as usize;
+            let legend: Vec<String> = serde_json::from_value(meta["attributes"]["legend"].clone())
+                .map_err(|_| corrupt("legend"))?;
+            let slots = meta["attributes"]["slots"]
+                .as_u64()
+                .ok_or_else(|| corrupt("slots"))? as usize;
             let (_, c1, ids, _) = read_array(&dir.join("ids"), Dtype::U16)?;
             let (_, c2, fr, _) = read_array(&dir.join("fractions"), Dtype::F64)?;
             if c1 != Some(slots) || c2 != Some(slots) {
                 return Err(corrupt("composition arrays do not match slot count"));
             }
-            FieldData::Composition(CompositionField { slots, legend, ids: bytes_to_u16s(&ids), fractions: bytes_to_f64s(&fr) })
+            FieldData::Composition(CompositionField {
+                slots,
+                legend,
+                ids: bytes_to_u16s(&ids),
+                fractions: bytes_to_f64s(&fr),
+            })
+        }
+        FieldKind::Global => {
+            let meta_path = dir.join("zarr.json");
+            let text = std::fs::read_to_string(&meta_path).map_err(io(&meta_path))?;
+            let meta: Value = serde_json::from_str(&text).map_err(|e| corrupt(&e.to_string()))?;
+            let attrs = &meta["attributes"];
+            if attrs["global_type"] == "table" {
+                #[derive(Deserialize)]
+                struct ColMeta {
+                    name: String,
+                    unit: Unit,
+                    description: String,
+                }
+                let cols: Vec<ColMeta> = serde_json::from_value(attrs["columns"].clone())
+                    .map_err(|_| corrupt("table columns"))?;
+                let mut t = Table::new();
+                for c in cols {
+                    if !crate::pipeline::is_valid_name(&c.name) {
+                        return Err(corrupt("invalid column name"));
+                    }
+                    let (_, cols, b, _) = read_array(&dir.join(&c.name), Dtype::F64)?;
+                    if cols.is_some() {
+                        return Err(corrupt("table columns must be 1D"));
+                    }
+                    t.columns.push(Column {
+                        name: c.name,
+                        unit: c.unit,
+                        description: c.description,
+                        values: bytes_to_f64s(&b),
+                    });
+                }
+                FieldData::Global(GlobalValue::Table(t))
+            } else {
+                let g: GlobalValue = serde_json::from_value(attrs["global"].clone())
+                    .map_err(|e| corrupt(&format!("global value: {e}")))?;
+                FieldData::Global(g)
+            }
         }
     };
     let field = Field::new(
-        FieldSpec { name: name.to_string(), kind: entry.kind, unit: entry.unit.clone(), description: entry.description.clone() },
+        FieldSpec {
+            name: name.to_string(),
+            kind: entry.kind,
+            unit: entry.unit.clone(),
+            description: entry.description.clone(),
+        },
         data,
     );
     if field.data_checksum() != entry.data_checksum {
@@ -391,18 +581,25 @@ pub struct LoadedWorld {
 /// Read and check a world's manifest without loading field data.
 pub fn read_manifest(path: &Path) -> Result<Manifest, StoreError> {
     let meta_path = path.join("zarr.json");
-    let not_world = |r: &str| StoreError::NotAWorld { path: path.display().to_string(), reason: r.to_string() };
+    let not_world = |r: &str| StoreError::NotAWorld {
+        path: path.display().to_string(),
+        reason: r.to_string(),
+    };
     let text = std::fs::read_to_string(&meta_path).map_err(|_| not_world("no zarr.json"))?;
     let meta: Value = serde_json::from_str(&text).map_err(|e| not_world(&e.to_string()))?;
     let m = meta["attributes"]["planet_engine"].clone();
     if m.is_null() {
         return Err(not_world("zarr.json has no planet_engine attributes"));
     }
-    let manifest: Manifest = serde_json::from_value(m).map_err(|e| not_world(&format!("bad manifest: {e}")))?;
+    let manifest: Manifest =
+        serde_json::from_value(m).map_err(|e| not_world(&format!("bad manifest: {e}")))?;
     if manifest.format_version != ENGINE_FORMAT_VERSION {
         return Err(StoreError::Unsupported {
             path: path.display().to_string(),
-            reason: format!("world format {} (this engine reads {})", manifest.format_version, ENGINE_FORMAT_VERSION),
+            reason: format!(
+                "world format {} (this engine reads {})",
+                manifest.format_version, ENGINE_FORMAT_VERSION
+            ),
         });
     }
     Ok(manifest)
@@ -429,14 +626,30 @@ pub fn save(
             reason: "refusing to overwrite a directory that is not a planet world".into(),
         })?;
     }
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent).map_err(io(parent))?;
-    let stem = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "world".into());
-    let unique = format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    let stem = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "world".into());
+    let unique = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
     let tmp = parent.join(format!(".{stem}.tmp-{unique}"));
 
     let result = (|| -> Result<(), StoreError> {
-        let stage_hash: BTreeMap<&str, &str> = stages.iter().map(|s| (s.id.as_str(), s.stage_hash.as_str())).collect();
+        let stage_hash: BTreeMap<&str, &str> = stages
+            .iter()
+            .map(|s| (s.id.as_str(), s.stage_hash.as_str()))
+            .collect();
         let manifest = Manifest {
             format_version: ENGINE_FORMAT_VERSION,
             engine_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -455,7 +668,10 @@ pub fn save(
                             unit: r.field.spec.unit.clone(),
                             description: r.field.spec.description.clone(),
                             producer: r.producer.clone(),
-                            stage_hash: stage_hash.get(r.producer.as_str()).map(|s| s.to_string()).unwrap_or_default(),
+                            stage_hash: stage_hash
+                                .get(r.producer.as_str())
+                                .map(|s| s.to_string())
+                                .unwrap_or_default(),
                             field_hash: r.field_hash.clone(),
                             data_checksum: r.data_checksum.clone(),
                         },
@@ -474,21 +690,70 @@ pub fn save(
         let mat_dir = tmp.join("materials");
         std::fs::create_dir_all(&mat_dir).map_err(io(&mat_dir))?;
         let (e, mi, ma) = materials.to_toml_sources();
-        for (file, text) in [("elements.toml", e), ("minerals.toml", mi), ("materials.toml", ma)] {
+        for (file, text) in [
+            ("elements.toml", e),
+            ("minerals.toml", mi),
+            ("materials.toml", ma),
+        ] {
             let p = mat_dir.join(file);
             std::fs::write(&p, text).map_err(io(&p))?;
         }
 
         let gdir = tmp.join("grid");
-        write_group(&gdir, json!({ "descriptor": grid.descriptor(), "units": "unit sphere: areas in sr, lengths in rad" }))?;
+        write_group(
+            &gdir,
+            json!({ "descriptor": grid.descriptor(), "units": "unit sphere: areas in sr, lengths in rad" }),
+        )?;
         let n = grid.cell_count();
         let m = grid.neighbor_indices().len();
-        write_array(&gdir.join("positions"), Dtype::F64, n, Some(3), &f64s_to_bytes(grid.positions().iter().flat_map(|p| p.to_array())), json!({}))?;
-        write_array(&gdir.join("areas"), Dtype::F64, n, None, &f64s_to_bytes(grid.areas().iter().copied()), json!({ "unit": "sr" }))?;
-        write_array(&gdir.join("neighbor_offsets"), Dtype::U32, n + 1, None, &u32s_to_bytes(grid.neighbor_offsets()), json!({}))?;
-        write_array(&gdir.join("neighbor_indices"), Dtype::U32, m, None, &u32s_to_bytes(grid.neighbor_indices()), json!({}))?;
-        write_array(&gdir.join("face_lengths"), Dtype::F64, m, None, &f64s_to_bytes(grid.face_lengths().iter().copied()), json!({ "unit": "rad" }))?;
-        write_array(&gdir.join("center_distances"), Dtype::F64, m, None, &f64s_to_bytes(grid.center_distances().iter().copied()), json!({ "unit": "rad" }))?;
+        write_array(
+            &gdir.join("positions"),
+            Dtype::F64,
+            n,
+            Some(3),
+            &f64s_to_bytes(grid.positions().iter().flat_map(|p| p.to_array())),
+            json!({}),
+        )?;
+        write_array(
+            &gdir.join("areas"),
+            Dtype::F64,
+            n,
+            None,
+            &f64s_to_bytes(grid.areas().iter().copied()),
+            json!({ "unit": "sr" }),
+        )?;
+        write_array(
+            &gdir.join("neighbor_offsets"),
+            Dtype::U32,
+            n + 1,
+            None,
+            &u32s_to_bytes(grid.neighbor_offsets()),
+            json!({}),
+        )?;
+        write_array(
+            &gdir.join("neighbor_indices"),
+            Dtype::U32,
+            m,
+            None,
+            &u32s_to_bytes(grid.neighbor_indices()),
+            json!({}),
+        )?;
+        write_array(
+            &gdir.join("face_lengths"),
+            Dtype::F64,
+            m,
+            None,
+            &f64s_to_bytes(grid.face_lengths().iter().copied()),
+            json!({ "unit": "rad" }),
+        )?;
+        write_array(
+            &gdir.join("center_distances"),
+            Dtype::F64,
+            m,
+            None,
+            &f64s_to_bytes(grid.center_distances().iter().copied()),
+            json!({ "unit": "rad" }),
+        )?;
 
         let fdir = tmp.join("fields");
         write_group(&fdir, json!({}))?;
@@ -509,7 +774,10 @@ pub fn save(
         if let Err(e) = std::fs::rename(&tmp, path) {
             // Put the old world back before reporting the failure.
             let _ = std::fs::rename(&old, path);
-            return Err(StoreError::Io { path: path.display().to_string(), source: e });
+            return Err(StoreError::Io {
+                path: path.display().to_string(),
+                source: e,
+            });
         }
         std::fs::remove_dir_all(&old).map_err(io(&old))?;
     } else {
@@ -526,7 +794,11 @@ pub fn load(path: &Path) -> Result<LoadedWorld, StoreError> {
         let p = mat_dir.join(f);
         std::fs::read_to_string(&p).map_err(io(&p))
     };
-    let materials_toml = (read("elements.toml")?, read("minerals.toml")?, read("materials.toml")?);
+    let materials_toml = (
+        read("elements.toml")?,
+        read("minerals.toml")?,
+        read("materials.toml")?,
+    );
     let fdir = path.join("fields");
     let mut fields = BTreeMap::new();
     for (name, entry) in &manifest.fields {
@@ -541,7 +813,11 @@ pub fn load(path: &Path) -> Result<LoadedWorld, StoreError> {
             },
         );
     }
-    Ok(LoadedWorld { manifest, materials_toml, fields })
+    Ok(LoadedWorld {
+        manifest,
+        materials_toml,
+        fields,
+    })
 }
 
 /// A [`StageCache`] backed by a previously saved world: stages whose hash
@@ -554,7 +830,10 @@ pub struct StoreCache {
 impl StoreCache {
     /// Use `path` as a cache if it holds a readable world; otherwise an empty cache.
     pub fn open(path: &Path) -> Self {
-        Self { dir: path.to_path_buf(), manifest: read_manifest(path).ok() }
+        Self {
+            dir: path.to_path_buf(),
+            manifest: read_manifest(path).ok(),
+        }
     }
     pub fn is_available(&self) -> bool {
         self.manifest.is_some()
@@ -568,7 +847,8 @@ impl StageCache for StoreCache {
         let mut out = Vec::with_capacity(outputs.len());
         for spec in outputs {
             let entry = m.fields.get(&spec.name)?;
-            if entry.stage_hash != stage_hash || entry.kind != spec.kind || entry.unit != spec.unit {
+            if entry.stage_hash != stage_hash || entry.kind != spec.kind || entry.unit != spec.unit
+            {
                 return None;
             }
             let mut f = read_field(&fdir, &spec.name, entry).ok()?;
@@ -585,7 +865,8 @@ mod tests {
     use super::*;
 
     fn tmpdir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("planet-store-test-{name}-{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("planet-store-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
@@ -595,17 +876,38 @@ mod tests {
         let d = tmpdir("array");
         let n = CHUNK_ROWS + 123;
         let v: Vec<f64> = (0..n).map(|i| i as f64 * 0.5 - 7.0).collect();
-        write_array(&d.join("a"), Dtype::F64, n, None, &f64s_to_bytes(v.iter().copied()), json!({})).unwrap();
+        write_array(
+            &d.join("a"),
+            Dtype::F64,
+            n,
+            None,
+            &f64s_to_bytes(v.iter().copied()),
+            json!({}),
+        )
+        .unwrap();
         let (rows, cols, b, _) = read_array(&d.join("a"), Dtype::F64).unwrap();
         assert_eq!((rows, cols), (n, None));
         assert_eq!(bytes_to_f64s(&b), v);
 
-        let ids: Vec<u16> = (0..(n * 4)).map(|i| (i % 70_000).min(65_535) as u16).collect();
-        write_array(&d.join("b"), Dtype::U16, n, Some(4), &u16s_to_bytes(&ids), json!({})).unwrap();
+        let ids: Vec<u16> = (0..(n * 4))
+            .map(|i| (i % 70_000).min(65_535) as u16)
+            .collect();
+        write_array(
+            &d.join("b"),
+            Dtype::U16,
+            n,
+            Some(4),
+            &u16s_to_bytes(&ids),
+            json!({}),
+        )
+        .unwrap();
         let (_, cols, b, _) = read_array(&d.join("b"), Dtype::U16).unwrap();
         assert_eq!(cols, Some(4));
         assert_eq!(bytes_to_u16s(&b), ids);
-        assert!(read_array(&d.join("b"), Dtype::F64).is_err(), "dtype is checked");
+        assert!(
+            read_array(&d.join("b"), Dtype::F64).is_err(),
+            "dtype is checked"
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

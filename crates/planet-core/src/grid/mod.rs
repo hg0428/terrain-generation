@@ -22,6 +22,7 @@
 //! ```
 
 pub mod geodesic;
+pub mod ops;
 pub mod transfer;
 
 pub use geodesic::GeodesicGrid;

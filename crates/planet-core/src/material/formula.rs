@@ -31,7 +31,11 @@ pub struct FormulaError {
 /// syntax only; the caller checks they exist in the element table.
 pub fn parse_formula(formula: &str) -> Result<Stoichiometry, FormulaError> {
     let chars: Vec<char> = formula.chars().filter(|c| !c.is_whitespace()).collect();
-    let mut p = Parser { chars: &chars, pos: 0, formula };
+    let mut p = Parser {
+        chars: &chars,
+        pos: 0,
+        formula,
+    };
     if chars.is_empty() {
         return Err(p.err("empty formula"));
     }
@@ -46,7 +50,11 @@ pub fn parse_formula(formula: &str) -> Result<Stoichiometry, FormulaError> {
                 let part = p.unit(None)?;
                 merge(&mut total, &part, coeff);
             }
-            ',' => return Err(p.err("site-mixing notation (commas) is not supported; use end-member minerals")),
+            ',' => {
+                return Err(p.err(
+                    "site-mixing notation (commas) is not supported; use end-member minerals",
+                ));
+            }
             c => return Err(p.err(&format!("unexpected character '{c}'"))),
         }
     }
@@ -64,7 +72,11 @@ struct Parser<'a> {
 
 impl Parser<'_> {
     fn err(&self, reason: &str) -> FormulaError {
-        FormulaError { formula: self.formula.to_string(), position: self.pos, reason: reason.to_string() }
+        FormulaError {
+            formula: self.formula.to_string(),
+            position: self.pos,
+            reason: reason.to_string(),
+        }
     }
 
     fn peek(&self) -> Option<char> {
@@ -94,7 +106,9 @@ impl Parser<'_> {
                 }
                 Some(c) if Some(c) == closing => break,
                 Some(',') => {
-                    return Err(self.err("site-mixing notation (commas) is not supported; use end-member minerals"));
+                    return Err(self.err(
+                        "site-mixing notation (commas) is not supported; use end-member minerals",
+                    ));
                 }
                 _ => break,
             }
@@ -160,13 +174,28 @@ mod tests {
 
     #[test]
     fn simple_and_grouped() {
-        assert_eq!(parse_formula("SiO2").unwrap(), st(&[("Si", 1.0), ("O", 2.0)]));
-        assert_eq!(parse_formula("CaMg(CO3)2").unwrap(), st(&[("Ca", 1.0), ("Mg", 1.0), ("C", 2.0), ("O", 6.0)]));
+        assert_eq!(
+            parse_formula("SiO2").unwrap(),
+            st(&[("Si", 1.0), ("O", 2.0)])
+        );
+        assert_eq!(
+            parse_formula("CaMg(CO3)2").unwrap(),
+            st(&[("Ca", 1.0), ("Mg", 1.0), ("C", 2.0), ("O", 6.0)])
+        );
         assert_eq!(
             parse_formula("KAl2(AlSi3O10)(OH)2").unwrap(),
-            st(&[("K", 1.0), ("Al", 3.0), ("Si", 3.0), ("O", 12.0), ("H", 2.0)])
+            st(&[
+                ("K", 1.0),
+                ("Al", 3.0),
+                ("Si", 3.0),
+                ("O", 12.0),
+                ("H", 2.0)
+            ])
         );
-        assert_eq!(parse_formula("Ca5(PO4)3F").unwrap(), st(&[("Ca", 5.0), ("P", 3.0), ("O", 12.0), ("F", 1.0)]));
+        assert_eq!(
+            parse_formula("Ca5(PO4)3F").unwrap(),
+            st(&[("Ca", 5.0), ("P", 3.0), ("O", 12.0), ("F", 1.0)])
+        );
     }
 
     #[test]
@@ -179,7 +208,12 @@ mod tests {
     #[test]
     fn rejects_bad_input() {
         assert!(parse_formula("").is_err());
-        assert!(parse_formula("(Mg,Fe)2SiO4").unwrap_err().reason.contains("site-mixing"));
+        assert!(
+            parse_formula("(Mg,Fe)2SiO4")
+                .unwrap_err()
+                .reason
+                .contains("site-mixing")
+        );
         assert!(parse_formula("SiO2)").is_err());
         assert!(parse_formula("(SiO2").is_err());
         assert!(parse_formula("sio2").is_err());

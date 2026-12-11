@@ -11,7 +11,7 @@
 //! register their own process types.
 
 use crate::config::PlanetConfig;
-use crate::field::{Field, FieldData, FieldSpec};
+use crate::field::{CategoricalField, CompositionField, Field, FieldData, FieldSpec, GlobalValue};
 use crate::grid::SphereGrid;
 use crate::material::MaterialDatabase;
 use std::collections::BTreeMap;
@@ -44,13 +44,58 @@ impl<'a> Inputs<'a> {
     }
 
     pub fn get(&self, name: &str) -> Result<&'a Field, ProcessError> {
-        self.fields.get(name).copied().ok_or_else(|| ProcessError::MissingInput(name.to_string()))
+        self.fields
+            .get(name)
+            .copied()
+            .ok_or_else(|| ProcessError::MissingInput(name.to_string()))
     }
 
     pub fn scalar(&self, name: &str) -> Result<&'a [f64], ProcessError> {
         self.get(name)?
             .as_scalar()
             .ok_or_else(|| ProcessError::Failed(format!("input '{name}' is not a scalar field")))
+    }
+
+    pub fn vector(&self, name: &str) -> Result<&'a [crate::math::Vec3], ProcessError> {
+        self.get(name)?
+            .as_vector()
+            .ok_or_else(|| ProcessError::Failed(format!("input '{name}' is not a vector field")))
+    }
+
+    pub fn categorical(&self, name: &str) -> Result<&'a CategoricalField, ProcessError> {
+        self.get(name)?.as_categorical().ok_or_else(|| {
+            ProcessError::Failed(format!("input '{name}' is not a categorical field"))
+        })
+    }
+
+    pub fn composition(&self, name: &str) -> Result<&'a CompositionField, ProcessError> {
+        self.get(name)?.as_composition().ok_or_else(|| {
+            ProcessError::Failed(format!("input '{name}' is not a composition field"))
+        })
+    }
+
+    pub fn global(&self, name: &str) -> Result<&'a GlobalValue, ProcessError> {
+        self.get(name)?.as_global().ok_or_else(|| {
+            ProcessError::Failed(format!("input '{name}' is not a planet-wide value"))
+        })
+    }
+
+    pub fn number(&self, name: &str) -> Result<f64, ProcessError> {
+        self.global(name)?
+            .as_number()
+            .ok_or_else(|| ProcessError::Failed(format!("input '{name}' is not a number")))
+    }
+
+    pub fn text(&self, name: &str) -> Result<&'a str, ProcessError> {
+        self.global(name)?
+            .as_text()
+            .ok_or_else(|| ProcessError::Failed(format!("input '{name}' is not text")))
+    }
+
+    pub fn map(&self, name: &str) -> Result<&'a BTreeMap<String, f64>, ProcessError> {
+        self.global(name)?
+            .as_map()
+            .ok_or_else(|| ProcessError::Failed(format!("input '{name}' is not a map")))
     }
 }
 
@@ -60,7 +105,29 @@ impl<'a> Inputs<'a> {
 pub enum ConservationLaw {
     /// ∫ output dA = ∫ input dA over the sphere (physical areas), within a
     /// relative tolerance. For scalar fields.
-    ScalarIntegral { input: String, output: String, rel_tolerance: f64 },
+    ScalarIntegral {
+        input: String,
+        output: String,
+        rel_tolerance: f64,
+    },
+    /// ∫ input dA = Σ coefficient · ∫ term dA, for balances with more than one
+    /// output, e.g. elevation before = elevation after − material added
+    /// (terms `[("elevation_after", 1.0), ("fill", -1.0)]`). Error relative
+    /// to ∫ |input| dA, as for `ScalarIntegral`.
+    ScalarBalance {
+        input: String,
+        terms: Vec<(String, f64)>,
+        rel_tolerance: f64,
+    },
+    /// A planet-wide map equals the key-wise sum of other maps, e.g.
+    /// bulk element masses = core + mantle + crust. The error is the largest
+    /// key-wise difference relative to the total of the input map. Names may
+    /// refer to outputs of this stage or to earlier fields.
+    MapSum {
+        input: String,
+        outputs: Vec<String>,
+        rel_tolerance: f64,
+    },
 }
 
 /// A simulation module.
@@ -114,7 +181,9 @@ impl std::fmt::Debug for ProcessRegistry {
 
 impl ProcessRegistry {
     pub fn empty() -> Self {
-        Self { factories: BTreeMap::new() }
+        Self {
+            factories: BTreeMap::new(),
+        }
     }
 
     /// Registry with all built-in process types.
@@ -125,19 +194,35 @@ impl ProcessRegistry {
     }
 
     /// Register a process type. Fails if the name is taken.
-    pub fn register(&mut self, type_name: &str, description: &'static str, factory: ProcessFactory) -> Result<(), ProcessError> {
+    pub fn register(
+        &mut self,
+        type_name: &str,
+        description: &'static str,
+        factory: ProcessFactory,
+    ) -> Result<(), ProcessError> {
         if self.factories.contains_key(type_name) {
-            return Err(ProcessError::InvalidParams(format!("process type '{type_name}' is already registered")));
+            return Err(ProcessError::InvalidParams(format!(
+                "process type '{type_name}' is already registered"
+            )));
         }
-        self.factories.insert(type_name.to_string(), (factory, description));
+        self.factories
+            .insert(type_name.to_string(), (factory, description));
         Ok(())
     }
 
-    pub fn create(&self, type_name: &str, params: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
+    pub fn create(
+        &self,
+        type_name: &str,
+        params: serde_json::Value,
+    ) -> Result<Box<dyn Process>, ProcessError> {
         let (f, _) = self.factories.get(type_name).ok_or_else(|| {
             ProcessError::InvalidParams(format!(
                 "unknown process type '{type_name}' (registered: {})",
-                self.factories.keys().cloned().collect::<Vec<_>>().join(", ")
+                self.factories
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ))
         })?;
         f(params)
@@ -145,14 +230,74 @@ impl ProcessRegistry {
 
     /// `(type name, one-line description)` for every registered type.
     pub fn list(&self) -> Vec<(&str, &'static str)> {
-        self.factories.iter().map(|(k, (_, d))| (k.as_str(), *d)).collect()
+        self.factories
+            .iter()
+            .map(|(k, (_, d))| (k.as_str(), *d))
+            .collect()
     }
 }
 
 /// Parse a process's typed parameters from JSON, rejecting unknown keys
 /// (the parameter struct should use `#[serde(deny_unknown_fields)]`) and
 /// non-finite numbers.
-pub fn parse_params<T: serde::de::DeserializeOwned>(type_name: &str, v: serde_json::Value) -> Result<T, ProcessError> {
-    let v = if v.is_null() { serde_json::Value::Object(Default::default()) } else { v };
+pub fn parse_params<T: serde::de::DeserializeOwned>(
+    type_name: &str,
+    v: serde_json::Value,
+) -> Result<T, ProcessError> {
+    let v = if v.is_null() {
+        serde_json::Value::Object(Default::default())
+    } else {
+        v
+    };
     serde_json::from_value(v).map_err(|e| ProcessError::InvalidParams(format!("{type_name}: {e}")))
+}
+
+/// Field names of a process: each has a canonical name, which a stage can
+/// override with a `rename = { canonical = "actual" }` parameter. This lets the
+/// same process type appear several times in a pipeline, or plug into a
+/// differently named field, without every process growing name parameters.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct FieldNames {
+    map: BTreeMap<String, String>,
+}
+
+impl FieldNames {
+    /// Resolve `rename` against the canonical names. Unknown keys and invalid
+    /// names are errors.
+    pub fn new(
+        type_name: &str,
+        canonical: &[&str],
+        rename: &BTreeMap<String, String>,
+    ) -> Result<Self, ProcessError> {
+        for (k, v) in rename {
+            if !canonical.contains(&k.as_str()) {
+                return Err(ProcessError::InvalidParams(format!(
+                    "{type_name}: rename has unknown field '{k}' (fields: {})",
+                    canonical.join(", ")
+                )));
+            }
+            if !crate::pipeline::is_valid_name(v) {
+                return Err(ProcessError::InvalidParams(format!(
+                    "{type_name}: '{v}' is not a valid field name"
+                )));
+            }
+        }
+        let map = canonical
+            .iter()
+            .map(|c| {
+                (
+                    c.to_string(),
+                    rename.get(*c).cloned().unwrap_or_else(|| c.to_string()),
+                )
+            })
+            .collect();
+        Ok(Self { map })
+    }
+
+    /// Actual name of a canonical field. Panics on a name the process did not declare (a bug).
+    pub fn get(&self, canonical: &str) -> &str {
+        self.map
+            .get(canonical)
+            .unwrap_or_else(|| panic!("undeclared field name '{canonical}'"))
+    }
 }

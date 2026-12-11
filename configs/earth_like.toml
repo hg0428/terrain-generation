@@ -6,6 +6,8 @@ radius_m = 6371000.0
 mass_kg = 5972200000000000000000000.0
 rotation_period_s = 86164.0905
 axial_tilt_deg = 23.44
+age_s = 143270000000000000.0
+bond_albedo = 0.306
 
 [orbit]
 orbital_period_s = 31558149.8
@@ -14,34 +16,339 @@ eccentricity = 0.0167
 [star]
 stellar_flux_w_m2 = 1361.0
 
+[composition]
+reference = "earth"
+
+[hydrosphere]
+water_gel_m = 2610.0
+
+[atmosphere]
+surface_pressure_pa = 101325.0
+greenhouse_k = 33.0
+
 [grid]
 target_spacing_m = 50000.0
 
 [materials]
 
 [[stage]]
-id = "terrain_noise"
-process = "core.test_noise"
+id = "differentiation"
+process = "core.differentiation"
 
 [stage.params]
-amplitude_m = 8000.0
-offset_m = -400.0
-output = "elevation_raw"
 
 [[stage]]
-id = "smoothing"
-process = "core.diffusion"
+id = "regime"
+process = "core.tectonic_regime"
 
 [stage.params]
-diffusivity_m2_s = 1.0
-input = "elevation_raw"
-output = "elevation"
-smoothing_length_m = 30000.0
-unit = "m"
+conductivity_w_m_k = 3.3
+ice_shell_min_water_m = 10000.0
+inactive_lithosphere_ratio = 0.07
+mantle_temperature_k = 1600.0
+mobile_lid_min_water_m = 100.0
+urey_ratio = 0.43
+
+[[stage]]
+id = "tectonics"
+process = "core.tectonics"
+
+[stage.params]
+arc_distance_m = 180000.0
+arc_magmatic_rate_m2_s = 0.000001267523512561158
+arc_peak_amplitude = 0.3
+arc_shortening_fraction = 0.25
+arc_width_m = 50000.0
+boundary_roughness = 0.12
+collision_thickening_fraction = 0.35
+collision_width_m = 250000.0
+continent_frequency = 1.3
+continental_crust_density_kg_m3 = 2830.0
+continental_crust_thickness_m = 38000.0
+continental_fraction = 0.4
+continental_margin_width_m = 150000.0
+continental_speed_factor = 0.4
+crustal_flow_length_m = 50000.0
+deformation_duration_s = 946728000000000.0
+enriched_terrane_edge = 0.2
+enriched_terrane_fraction = 0.0
+hotspot_count = 10
+hotspot_swell_m = 700.0
+hotspot_swell_radius_m = 600000.0
+hotspot_track_duration_s = 1893456000000000.0
+hotspot_volcano_crust_m = 9000.0
+hotspot_volcano_interval_s = 78894000000000.0
+hotspot_volcano_radius_m = 45000.0
+ice_density_kg_m3 = 920.0
+ice_shell_thickness_m = 20000.0
+ice_surface_age_fraction = 0.02
+lid_crust_density_kg_m3 = 2900.0
+lid_crust_thickness_m = 50000.0
+lowland_age_fraction = 0.78
+mantle_density_kg_m3 = 3330.0
+max_crust_thickness_m = 70000.0
+max_oceanic_age_s = 5680368000000000.0
+max_rift_thinning = 0.6
+mean_plate_speed_m_s = 0.0000000015844043907014477
+min_crust_thickness_m = 3000.0
+ocean_density_kg_m3 = 1000.0
+oceanic_crust_density_kg_m3 = 2900.0
+oceanic_crust_thickness_m = 7000.0
+outer_rise_m = 250.0
+plate_count = 14
+plate_size_spread = 0.35
+primary_crust = "basaltic"
+primary_crust_density_kg_m3 = 2550.0
+primary_crust_thickness_m = 40000.0
+province_radius_m = 1500000.0
+province_swell_m = 2000.0
+province_thickening = 0.6
+rift_width_m = 80000.0
+shield_crust_m = 15000.0
+shield_radius_m = 120000.0
+shields_per_province = 3
+transform_ratio = 0.5
+transform_trough_m = 400.0
+transform_width_m = 20000.0
+trench_depth_m = 2000.0
+trench_width_m = 50000.0
+volcanic_province_count = 2
+
+[[stage]]
+id = "isostasy"
+process = "core.isostasy"
+
+[stage.params]
+elastic_isotherm_k = 873.15
+max_elastic_thickness_m = 150000.0
+plate_base_temperature_k = 1723.15
+plate_thickness_m = 95000.0
+poisson_ratio = 0.25
+thermal_diffusivity_m2_s = 0.0000008047329994383794
+thermal_expansion_per_k = 0.000031
+youngs_modulus_pa = 70000000000.0
 
 [[stage]]
 id = "lithology"
-process = "core.test_lithology"
+process = "core.crust_lithology"
+
+[stage.params.column.anorthositic]
+lunar_feldspathic_highlands = 1.0
+
+[stage.params.column.continental]
+andesite = 0.33
+gabbro = 0.33
+granodiorite = 0.34
+
+[stage.params.column.ice]
+water_ice = 1.0
+
+[stage.params.column.oceanic]
+basalt = 0.3
+gabbro = 0.7
+
+[stage.params.column.volcanic]
+basalt = 1.0
+
+[stage.params.rename]
+surface_material = "bedrock_material"
+surface_minerals = "bedrock_minerals"
+
+[stage.params.surface]
+continental_arc = "andesite"
+craton = "granodiorite"
+highlands = "basalt"
+"highlands:anorthositic" = "lunar_feldspathic_highlands"
+hotspot_volcano = "basalt"
+ice_plains = "water_ice"
+island_arc = "andesite"
+mid_ocean_ridge = "basalt"
+ocean_basin = "basalt"
+orogen = "granite"
+passive_margin = "granodiorite"
+rift = "basalt"
+shield_volcano = "basalt"
+transform_fault = "basalt"
+trench = "basalt"
+volcanic_plains = "basalt"
+volcanic_province = "basalt"
+
+[[stage]]
+id = "surface_history"
+process = "core.surface_history"
 
 [stage.params]
-elevation = "elevation"
+mantle_material = "peridotite"
+slots = 12
+surface_layer_m = 1.0
+
+[stage.params.basins]
+depth_law = [
+    0.4092,
+    0.5654,
+]
+floor_fraction = 0.7
+multi_ring_onset_km = 500.0
+peak_ring_onset_km = 200.0
+protobasin_onset_km = 140.0
+ring_height_fraction = 0.15
+ring_ratio = 0.5
+ring_spacing = 1.4142135623730951
+ring_width = 0.03
+
+[stage.params.craters]
+auto_retention_age_s = 3155760000000000.0
+bins_per_octave = 4
+central_peak_fraction = 0.1
+floor_fraction = 0.4
+flux_scale = 1.0
+max_crater_age_s = 132541920000000000.0
+max_diameter_radius_fraction = 1.5
+min_diameter_cells = 3.0
+min_diameter_m = 0.0
+
+[stage.params.crust_inflow]
+cap_fraction_hot = 0.625
+max_source_fraction = 0.5
+min_diameter_km = 200.0
+mode = "on"
+te_cold_m = 30000.0
+te_hot_m = 12000.0
+
+[stage.params.ejecta]
+bulking = 0.0
+continuous_radii = 2.0
+extent = 4.0
+mixing_cap = [
+    5.0,
+    0.5,
+    2.5,
+]
+mixing_coefficient = 0.0183
+mixing_exponent = 0.87
+mixing_range_unit_m = 1000.0
+ray_count = 12
+ray_extent = 20.0
+ray_half_width_rad = 0.04
+ray_min_length_fraction = 0.3
+reset_thickness_m = 0.1
+
+[stage.params.lithosphere]
+elastic_thickness_table = [
+    [
+    123074640000000000.0,
+    30000.0,
+],
+    [
+    116763120000000000.0,
+    50000.0,
+],
+    [
+    37869120000000000.0,
+    100000.0,
+],
+]
+lava_flexure = "on"
+magma_level_under_load = "column"
+poisson_ratio = 0.25
+youngs_modulus_pa = 70000000000.0
+
+[stage.params.relaxation]
+max_fraction = 0.7
+min_diameter_km = 200.0
+mode = "off"
+reach_radii = 3.0
+te_full_m = 12000.0
+te_onset_m = 30000.0
+
+[stage.params.volcanism]
+dike_length_m = 80000.0
+emplacement = "lakes"
+end_age_s = 37869120000000000.0
+enriched_productivity = 1.0
+episodes = 40
+flow_thickness_m = 35.0
+flow_unit_volume_m3 = 600000000000.0
+magma_density_model = "fixed"
+magma_temperature_k = 1573.15
+mantle_bulk_modulus_derivative = 4.28
+mantle_bulk_modulus_pa = 126300000000.0
+max_spills = 16
+max_vent_attempts = 24
+mode = "auto"
+rate_table = [
+    [
+    123074640000000000.0,
+    1.0,
+],
+    [
+    100984320000000000.0,
+    1.0,
+],
+    [
+    37869120000000000.0,
+    0.05,
+],
+]
+source_depth_end_m = 100000.0
+source_depth_start_m = 100000.0
+source_overpressure_pa = 0.0
+start_age_s = 123074640000000000.0
+vent_model = "cells"
+vents_per_episode = 3
+volume_gel_m = 263.6
+
+[[stage.params.volcanism.lavas]]
+magma_density_kg_m3 = 3000.0
+material = "mare_basalt_low_ti"
+share = 0.7
+
+[[stage.params.volcanism.lavas]]
+magma_density_kg_m3 = 3100.0
+material = "mare_basalt_high_ti"
+share = 0.3
+
+[[stage]]
+id = "space_weathering"
+process = "core.space_weathering"
+
+[stage.params]
+feo_offset = -7.565
+feo_origin = [
+    0.08,
+    1.19,
+]
+feo_slope = 17.427
+ice_reflectance = 0.8
+maturation_time_s = 21143592000000000.0
+max_surface_pressure_pa = 1.0
+mode = "auto"
+omat_fresh = 0.31
+omat_mature = 0.12
+omat_origin = [
+    0.08,
+    1.19,
+]
+tio2_a = 3.708
+tio2_b = 5.979
+tio2_origin = [
+    0.0,
+    0.42,
+]
+
+[[stage]]
+id = "ocean"
+process = "core.ocean"
+
+[stage.params]
+water_density_kg_m3 = 1000.0
+
+[stage.params.rename]
+elevation_dry = "elevation_resurfaced"
+
+[[stage]]
+id = "budget"
+process = "core.crust_budget"
+
+[stage.params]
+hydrosphere_crust_types = ["ice"]

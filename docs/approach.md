@@ -1,6 +1,12 @@
 # Planetary Simulation Engine — Approach
 
-Status: **revision 3. Milestone 1 (foundation) implemented: see §13.1 and the README.**
+Status: **revision 4. Milestone 1 (foundation) implemented: see §13.1 and the README.**
+
+What changed in revision 4:
+
+- **Anticipated use cases** (§1.1): synthetic remote sensing, landing-site and traverse planning, worldbuilding tools, strategy/4X games, multiplayer servers, star systems and moons, coupled ecosystem simulations, exoplanet observation. No one has committed to these yet; they are listed for the requirements they add.
+- **New requirements** (§1.2 items 10–19): world stability across engine versions, steerable generation, geometric queries, observables, runtime events, external processes, system context, shared edit layers, aggregation onto tilings, provenance on every output.
+- These are threaded through the architecture (§3.1), parameters (§5), properties (§6.4), runtime (§9), validation (§11), milestones (§13.3), risks (§14), scope (§15) and open decisions (§17, items 5–8). Nothing in the code changed.
 
 What changed in revision 3:
 
@@ -25,6 +31,21 @@ The engine simulates **planets**: their formation, structure, composition, surfa
 | **Education** | <ul><li>Every process can be inspected and explained.</li><li>Geological history recorded as time-lapse snapshots.</li><li>Parameters can be changed to see what happens ("what if Earth had no moon / twice the rainfall?").</li></ul> |
 | **CLI world simulation and research** | <ul><li>A scriptable command-line tool.</li><li>Batch generation, exports, validation reports.</li><li>Reproducible configs.</li></ul> |
 
+#### Anticipated use cases
+
+No one has committed to building these yet. They are listed because each adds a requirement that the known use cases don't, and several of those requirements shape the core design, so they are cheaper to plan for now than to retrofit.
+
+| Use case | What it needs from the engine beyond the known use cases |
+|---|---|
+| **Synthetic remote sensing** (planetary science, ML datasets, orbital scouting for the exoplanet RL agents) | <ul><li>Observable fields derived from composition, structure and climate: multispectral reflectance, thermal inertia and emission, radar roughness, gravity anomalies from the density structure, and magnetic anomalies where magnetization is modelled.</li><li>Ground truth paired with every observable, so datasets come labelled.</li></ul> |
+| **Landing-site and traverse planning** (rover training, mission-planning education) | <ul><li>Geometric queries: line of sight, horizon profiles, ray intersection with the terrain.</li><li>Solar illumination over time, including permanently shadowed regions near the poles.</li><li>The inputs a traverse-cost map needs (slope, roughness, bearing strength, traction). The consumer defines the cost function.</li></ul> |
+| **Worldbuilding and design tools** (authors, tabletop, game designers) | <ul><li>Generation steered by constraints or sketches ("a mountain range here", "an inland sea there", "this region arid").</li><li>The simulation fills in everything else so it stays geologically consistent with the constraints, and reports where a constraint conflicts with the physics instead of silently breaking it.</li></ul> |
+| **Strategy and 4X games** (hex or tile maps) | <ul><li>Aggregation of cells onto a gameplay tiling: dominant material, resources, climate class, mean elevation.</li><li>The geodesic grid is already hexagonal plus 12 pentagons, so a grid level can serve directly as the tiling.</li></ul> |
+| **Multiplayer and persistent-world servers** | <ul><li>Edit-layer deltas that can be serialized and synced to clients.</li><li>Concurrent edits from several clients, with a defined conflict policy.</li><li>Server-authoritative queries. Networking itself is the consumer's job.</li></ul> |
+| **Star systems, moons and space sims** | <ul><li>Context from other bodies: a moon's orbit around its host planet, tidal heating and tidal locking, eclipses, light reflected from the host.</li><li>Several bodies generated with shared, consistent system parameters.</li></ul> |
+| **Coupled ecosystem and agent simulations** (a consumer's own vegetation, ecology or civilization model) | <ul><li>External processes, written outside Rust (Python, C ABI), that read and write fields inside the pipeline, with the same declarations, caching and conservation checks as built-in processes.</li><li>For example, a vegetation model that changes erosion rates and albedo.</li></ul> |
+| **Exoplanet observation and habitability what-ifs** (education, astrobiology) | <ul><li>Whole-planet outputs: disk-averaged albedo and thermal emission, light curves over rotation and season, observable surface and climate fractions.</li><li>These are reductions over fields the engine already has.</li></ul> |
+
 ### 1.2 Requirements derived from the use cases
 
 1. **A query-based world service.** Consumers ask questions ("material at this 3D point", "fields over this region at this resolution", "voxel chunk", "ore deposits near here", "weather here at time t"). They don't receive a fixed output format.
@@ -44,6 +65,19 @@ The engine simulates **planets**: their formation, structure, composition, surfa
    - Optional slow surface processes during runtime (e.g. river levels).
 8. **Bindings:** Rust (native), C ABI (engines), Python (RL, research, ML), CLI.
 9. **Batch and parallel use.** Many independent worlds in one process, thread-safe, with memory limits.
+
+These come mainly from the anticipated use cases. Items 10 and 19 also matter to every known one.
+
+10. **World stability across engine versions.** A saved world must stay the same after the engine is upgraded, because games and RL benchmarks depend on it. This matters most once regional and local detail is generated on demand: a newer engine filling in a new region next to regions made by an older one would leave seams. Each world pins the engine and process versions it was made with, and the engine either keeps those versions runnable or refuses to extend the world and says why. Moving a world to a new version is an explicit, reported migration, never a side effect.
+11. **Steerable generation.** Consumers can give constraints (sketches, masks or target fields such as "uplift here", "ocean here", "arid here") that processes take as inputs. Constraints steer the simulation; they don't paint over it. The engine reports how well each constraint was met and where it conflicts with the physics.
+12. **Geometric queries.** Ray intersection with terrain, line of sight, horizon profiles, and solar illumination over a time span. These are needed for traverse planning, sensors and shadowed cold traps.
+13. **Observables.** Derived fields showing what an instrument would measure (spectral reflectance, thermal emission, radar roughness, gravity and magnetic anomalies), plus whole-planet reductions (disk-averaged albedo, light curves). The engine provides the physical quantities. Instrument models, noise and imagery are the consumer's job (§15).
+14. **Runtime events.** Impacts, eruptions, floods and changes in climate forcing can be injected on the runtime clock. A world's runtime state is deterministic given seed, config and the ordered event list, so replays and RL episodes reproduce exactly.
+15. **External processes.** Processes written outside Rust (Python, any C-ABI language) register through the same `Process` contract: declared inputs and outputs, parameters, conservation laws. They get the same caching and validation. The engine records a stage's determinism as unknown unless its process declares it, and reports that.
+16. **System context.** A planet or moon can be placed in a star system: its orbit around a host body, tidal heating, tidal locking, eclipses, and light from other bodies. Several bodies can share one system description.
+17. **Shared edit layers.** Edit deltas can be serialized and merged in order, with a defined conflict policy for concurrent edits from several clients. Transport and networking are the consumer's job.
+18. **Aggregation onto tilings.** Fields can be reduced onto a consumer-defined tiling (a coarser grid level, hexes or regions) with declared rules (mean, dominant category, sum of a resource).
+19. **Provenance and validity on every output.** Each field states how it was produced (physical process, procedural placeholder, learned model, user constraint, external process) and whether its inputs were inside the process's validity domain. Research and education users need this to know what to trust. The stage records already hold part of it.
 
 ### 1.3 Design rules
 
@@ -106,7 +140,11 @@ These are the contract every module codes against. Getting them right is the mos
 - **`Process` (module)**:
   - declares its input fields, output fields, parameters, and the regimes it applies to;
   - implements `run(inputs, params, grid, clock) -> outputs`;
-  - declares how it moves mass and composition, so conservation can be checked automatically.
+  - declares how it moves mass and composition, so conservation can be checked automatically;
+  - declares its provenance class (physical, procedural, learned, external) and whether it is deterministic;
+  - can take optional **constraint** inputs (§1.2 item 11) and report how well it met them.
+
+  Processes can be native Rust or **external** (Python, or any language through the C ABI). External processes register through the same contract and get the same caching and checks.
 - **`Backend`**: interchangeable implementations of one `Process`:
   - a CPU reference (ground truth, tested);
   - a GPU version;
@@ -119,8 +157,16 @@ These are the contract every module codes against. Getting them right is the mos
   - `voxel_chunk(chunk_id, resolution, material_mapping)`
   - `find_deposits(region, commodity)`
   - `weather(region, time)`
-- **`EditLayer`**: sparse, persistent, mass-conserving deltas (removed and added material, with composition) over the generated base. It is serializable and mergeable, and queries can see "base" or "edited".
-- **`PlanetStore`**: chunked, hierarchical on-disk storage shared by every tool.
+  - `raycast(origin, direction)` / `line_of_sight(a, b)` / `horizon(point)`
+  - `illumination(region, time_span)`: direct sunlight fraction and insolation, including permanent shadow
+  - `observables(region, quantities)` and whole-planet reductions such as `disk_average(quantity, viewing_geometry, time)`
+  - `aggregate(tiling, fields, rules)`: reduce fields onto a consumer's tiling
+
+  Every result carries provenance and validity (§1.2 item 19).
+- **`EditLayer`**: sparse, persistent, mass-conserving deltas (removed and added material, with composition) over the generated base. It is serializable and mergeable, and queries can see "base" or "edited". Deltas are ordered, so several clients' edits merge deterministically under a declared conflict policy.
+- **`EventLog`**: the ordered list of runtime events (impacts, eruptions, floods, forcing changes) applied on the runtime clock. Seed + config + event log fully determine runtime state.
+- **`SystemContext`**: the star system a body sits in (host star, host planet for a moon, sibling bodies). It supplies insolation, tides, eclipses and reflected light to processes. A lone planet around a star is the simplest case.
+- **`PlanetStore`**: chunked, hierarchical on-disk storage shared by every tool. Each world records the engine and process versions it was generated with. Regions generated later use those same versions or are refused with a reason (§1.2 item 10).
 
 ### 3.2 Components (Rust workspace)
 
@@ -128,7 +174,7 @@ These are the contract every module codes against. Getting them right is the mos
   - grids, fields, the material database, the pipeline, process modules, samplers, query, edit layer, store;
   - f64 geometry and integer-hashed seeds;
   - no rendering, no engine dependency.
-- **`planet-ffi`:** a stable, versioned C ABI.
+- **`planet-ffi`:** a stable, versioned C ABI. It is also the route for registering external processes from other languages.
 - **`planet-py`:** Python bindings (PyO3). Includes batched, multi-world access suited to RL environment builders (they build the environment; we provide fast world access).
 - **`planet-cli`:** generate, inspect, export, validate, time-lapse.
 - **`planet-analysis`:** validation metrics and reports (Rust core with Python notebooks on top).
@@ -155,6 +201,8 @@ These are the contract every module codes against. Getting them right is the mos
   - age.
 - **Surface and atmosphere:** atmospheric mass and composition, greenhouse factor; surface fluid type and inventory (sea level is derived, not set).
 - **External:** impact flux history, tidal heating.
+- **System context** (optional): host star, host planet and orbit for a moon, sibling bodies. Tidal heating, tidal locking and eclipses are derived from it when given.
+- **Constraints** (optional): sketches, masks or target fields that steer generation (§1.2 item 11).
 - **Seed and fidelity profile.**
 
 There are presets for Earth-like, Mars-like, Titan-like, airless-moon, tidally-locked and carbon-rich worlds. All presets run in the test suite, so Earth assumptions get caught.
@@ -225,6 +273,15 @@ Every material has a property record derived from its minerals and texture. This
 - grade and commodity value fields for ore-bearing materials
 
 The engine provides properties, not gameplay. Mapping properties to game rules or block types is the consumer's job.
+
+**Observables** (§1.2 item 13) are built from these properties together with structure and climate:
+- multispectral reflectance from mineral mixture, grain size and surface state (frost, dust, wetness);
+- thermal emission and thermal inertia from thermal properties and the runtime temperature;
+- radar roughness from local relief statistics;
+- gravity anomalies from the 3D density structure (§8.1);
+- magnetic anomalies only where magnetization is modelled, otherwise reported as unavailable.
+
+They are physical quantities at the surface or top of the atmosphere. Instrument response, noise and image formation belong to the consumer.
 
 ### 6.5 Ore deposits and resources
 
@@ -332,6 +389,8 @@ Mining and voxel games need the inside of the planet, not just its skin. The app
   - snow cover;
   - slope-stability risk (from slope, material and saturation);
   - dust storms on arid worlds.
+- **Runtime events** (§1.2 item 14): impacts, eruptions, floods and forcing changes (e.g. a step change in greenhouse gases or stellar flux) are entries in the `EventLog`. Each event type is a process that edits fields and, where it moves material, the edit layer, with conservation checks. Runtime state is deterministic given seed + config + event log, so an RL episode or a classroom scenario replays exactly.
+- **Illumination over time** (§1.2 item 12) comes from the runtime clock, the orbit and `SystemContext`, plus terrain shadowing, which gives day/night, seasons, eclipses and permanently shadowed regions.
 
 ## 10. Neural networks: optional, only where they clearly help
 
@@ -383,6 +442,9 @@ Validation runs automatically for every generated planet; Earth-like presets are
   - ore deposit types only in geologically valid settings, with grade–tonnage distributions in plausible ranges.
 - **Invariants:** mass and element conservation, drainage reaches sinks, no NaN/unbounded values, edit-layer conservation.
 - **Determinism:** identical outputs across runs, chunk orders, thread counts and query patterns.
+- **Stability across versions:** reference worlds saved by each release are reopened and extended by the next one. Their existing data must be unchanged, and newly generated regions must join without seams or be refused (§1.2 item 10).
+- **Constraints:** every steered run reports how closely each constraint was met and which physical checks it strained; the rest of this section must still pass.
+- **Event replay:** the same event log gives identical runtime state, whatever the query pattern.
 - **Non-Earth sanity checks:** Mars-like presets have no fluvial activity without liquid water, airless presets are dominated by craters and regolith, tidally locked climates are asymmetric.
 
 ## 12. Scalability, efficiency and determinism
@@ -441,14 +503,49 @@ Done:
 
 Deviations and gaps against the plan above:
 
-- **Placeholder processes.** Terrain is a placeholder noise process (`core.test_noise`) and lithology is assigned from elevation (`core.test_lithology`). The only physical process is conservative diffusion. Both placeholders are to be replaced in milestone 2.
+- **Placeholder processes.** Terrain is a placeholder noise process (`core.test_noise`) and lithology is assigned from elevation (`core.test_lithology`). The only physical process is conservative diffusion. Both placeholders were replaced in milestone 2 (§13.2).
 - **Not started:**
   - the C ABI crate;
   - `WorldQuery` and region queries (milestone 5);
   - the viewer app (images are exported instead);
   - a cube-sphere grid.
-- **Grid build** is single-threaded and memory-heavy at level ≥ 9 (level 9: ~4.5 s; the full run peaks at ~1.65 GB). It needs work before level 10 or higher.
+- **Grid build** was single-threaded and memory-heavy at level ≥ 9 (level 9: ~4.5 s; the full run peaked at ~1.65 GB). The build was made parallel and ~11–17× faster in milestone 2, with bit-identical output. Memory remains a concern.
 - **Cross-platform bit-identical output** is designed for (libm, fixed-order sums) but has only been verified on macOS arm64.
+
+### 13.2 Milestone 2 status (implemented, not committed)
+
+[milestone2.md](milestone2.md) is the full record: what each stage does, how it compares with Earth, Mars and the Moon, and what is wrong.
+
+**Done:**
+
+- differentiation; tectonic regime; kinematic tectonics; isostasy with plate cooling and flexure;
+- crust lithology; surface history (impacts with crustal thinning, ejecta mixing and rays; hydrostatically limited flood lava); space weathering and reflectance; ocean; crust budget;
+- planet-wide value fields; the `MapSum` and `ScalarBalance` conservation laws;
+- reference compositions, and `[stage_params]` overrides.
+
+**Deviations from the plan above:**
+
+- **Steerable-generation constraint inputs for tectonics** (requirement 11) are not designed yet. Neither is the provenance/validity extension (requirement 19).
+- **Version pinning** (requirement 10) is unchanged from milestone 1.
+- **System context** (host body, requirement 16) is not in the config schema.
+- **Impact cratering moved from item 10 into milestone 2**, at the user's request. It is a first version: serial, with lunar crater sizes for every body.
+
+### 13.3 Where the anticipated requirements land
+
+The requirements added in revision 4 (§1.2 items 10–19) fit into the milestones above as follows. The items whose milestone is marked "design now" have no feature work yet. They are interfaces that are cheap to get right early and expensive to retrofit.
+
+| Requirement | Milestone | Why there |
+|---|---|---|
+| 10. Version stability | Version pinning in the world manifest: 2, **design now**. Refusing or migrating on extension: 6. | Worlds already record versions. The policy has to exist before on-demand regions (milestone 6) can mix versions. |
+| 11. Steerable generation | Constraint inputs on tectonics: 2, **design now**. On landscape and climate: 3–4. | Tectonics is the first process a sketch would steer. Its interface should accept constraints from the start. |
+| 12. Geometric queries | 5, with `WorldQuery`. Illumination over time: 9. | Needs the query API; time-varying illumination needs the runtime clock. |
+| 13. Observables | 5 for surface observables; gravity anomalies after the subsurface density model (5). Disk averages: 9. | Built from property records and the 3D structure. |
+| 14. Runtime events | 9, with the runtime clock. | |
+| 15. External processes | Python registration: 2–3. C ABI registration: with `planet-ffi`. | The `Process` contract is still young and easy to open up now. |
+| 16. System context | 2 for the config schema (host body, orbit around it). Tides, eclipses, reflected light: 4 and 9. | Moon presets need it as soon as formation and climate depend on orbit. |
+| 17. Shared edit layers | 5, as part of the `EditLayer` design. | Ordering and the conflict policy are part of the delta format. |
+| 18. Aggregation onto tilings | 5, with `WorldQuery`. | Grid levels already give a hexagonal tiling. |
+| 19. Provenance and validity | 2, **design now**, extending the existing stage records. | Every later process should declare it from the start. |
 
 ## 14. Known hard problems and risks
 
@@ -459,13 +556,20 @@ Deviations and gaps against the plan above:
 - **Time-stepped tectonics** (v2) and a **dynamical climate core** (v2) are each large efforts.
 - **Determinism across hardware** with GPU backends.
 - **Preview-profile speed:** seconds per planet with *meaningful* realism needs careful profiling of which processes can be cheapened.
-- **Scope creep from consumers.** Biology, economy, agents and physics simulation are out of scope (§15), even when a use case wants them.
+- **Steering vs. physical consistency.** A user can sketch something the physics would never produce, such as a mountain range with no tectonic cause. Constraints have to bend the simulation without breaking conservation or drainage. Reporting conflicts is the fallback, but some sketches will simply not be achievable consistently.
+- **Version stability vs. improvement.** Keeping old process versions runnable for every saved world gets more expensive with each release. A support window will be needed, and its length is a policy choice.
+- **External processes and determinism.** The engine can't guarantee that consumer-written processes are deterministic or conserve mass. It can check conservation and mark the provenance, but determinism of external code is only as good as that code.
+- **Scope creep from consumers.** Biology, economy, agents and physics simulation are out of scope (§15), even when a use case wants them. The anticipated use cases (§1.1) widen the pull further, toward sensor simulation, networking and design tools.
 
 ## 15. Out of scope
 
 - Rendering beyond the inspection viewer.
 - Gameplay, economy, agents, RL environment logic, robot physics (consumers build these on top).
 - Biology and ecosystems, beyond an explicit "biosphere input" parameter and an optional simple vegetation-cover proxy.
+- Instrument models: sensor response, noise and image formation. The engine provides observable physical quantities (§6.4).
+- Networking and transport for multiplayer. The engine provides serializable, mergeable edit deltas (§3.1).
+- Design-tool user interfaces for sketching constraints. The engine accepts constraints as data (§5).
+- Ecology, vegetation dynamics and civilizations as built-in processes. Consumers can couple their own through external processes (§1.2 item 15).
 - Irregular (non-spheroidal) bodies, for now.
 - Full thermodynamic phase-equilibrium mineralogy, for now.
 
@@ -499,3 +603,7 @@ Composition, mineralogy and ore-deposit modeling references are still to be gath
 2. **Development planet scale.** **Configurable radius; develop at ~1,000 km with coarse grids**, test at Earth size periodically.
 3. **First consumer integration to validate the query API.** **A voxel chunk export plus a Python heightfield/material export for robotics simulators.** Together these cover the block-game and RL use cases, the two that stress the API most differently.
 4. **Collaboration and licensing.** Several people and projects will build on this. A license and a public-API stability policy should be chosen before external users depend on it.
+5. **World version-stability policy** (§1.2 item 10). **Pin versions per world. Keep old process versions runnable for a declared support window, and offer explicit, reported migration after that.** Alternatives: keep every version forever (more costly with each release), or never extend old worlds (simple, but breaks streaming consumers).
+6. **How strongly constraints bind** (§1.2 item 11). **Soft by default: processes weight constraints and report the residual. Hard constraints are opt-in, per constraint, and the run fails if one can't be met consistently.**
+7. **Edit-layer conflict policy** (§1.2 item 17). **Deltas are applied in a single agreed order. A delta that removes material no longer present (two players mining the same ore) is rejected and reported, so merges always conserve mass.** Richer policies (locks, per-region ownership) are left to consumers on top.
+8. **External-process interface** (§1.2 item 15). **Python first (callbacks on NumPy views of fields), then the C ABI.** The open question is whether external processes may run inside cached, deterministic pipelines by default or only when they declare themselves deterministic.

@@ -34,7 +34,10 @@ def test_presets_and_config():
 def test_fields_and_grid(world):
     n = world.cell_count
     assert n == 10 * 4**4 + 2
-    assert world.field_names() == ["elevation", "elevation_raw", "surface_material", "surface_minerals"]
+    names = world.field_names()
+    assert names == sorted(names)
+    for f in ["elevation", "elevation_dry", "crust_thickness", "surface_material", "surface_minerals", "bedrock_minerals", "craters"]:
+        assert f in names
     elev = world.field("elevation")
     assert elev.dtype == np.float64 and elev.shape == (n,)
     pos = world.positions()
@@ -63,13 +66,15 @@ def test_composition_and_elements(world):
     assert np.allclose(np.where(used, fr, 0).sum(axis=1), 1.0)
     si = world.element_fraction("surface_minerals", "Si")
     o = world.element_fraction("surface_minerals", "O")
-    # The placeholder lithology assigns one material per cell, so each cell's
-    # element fractions must equal that material's (up to slot truncation, none here).
+    assert ((si > 0.1) & (si < 0.35)).all()  # silicate rocks
+    # Bedrock (before impact mixing) is one material per cell, so each cell's
+    # element fractions equal that material's (no slot truncation).
     db = world.materials()
-    mat = world.field("surface_material")
-    labels = world.field_info("surface_material")["labels"]
+    mat = world.field("bedrock_material")
+    labels = world.field_info("bedrock_material")["labels"]
+    bedrock_si = world.element_fraction("bedrock_minerals", "Si")
     expected_si = np.array([db["materials"][labels[k]]["element_mass_fractions"].get("Si", 0.0) for k in mat])
-    assert np.allclose(si, expected_si, rtol=1e-12, atol=1e-15)
+    assert np.allclose(bedrock_si, expected_si, rtol=1e-12, atol=1e-15)
     assert (o > 0.35).all()  # every starter rock is oxygen-dominated
     cell = world.cell_elements("surface_minerals", 0)
     assert math.isclose(sum(cell.values()), 1.0, rel_tol=1e-9)

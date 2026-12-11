@@ -56,6 +56,12 @@ pub mod det {
         libm::log(x)
     }
     #[inline]
+    pub fn log10(x: f64) -> f64 {
+        libm::log10(x)
+    }
+    pub fn log2(x: f64) -> f64 {
+        libm::log2(x)
+    }
     pub fn pow(x: f64, y: f64) -> f64 {
         libm::pow(x, y)
     }
@@ -77,10 +83,26 @@ pub struct Vec3 {
 }
 
 impl Vec3 {
-    pub const ZERO: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
-    pub const X: Vec3 = Vec3 { x: 1.0, y: 0.0, z: 0.0 };
-    pub const Y: Vec3 = Vec3 { x: 0.0, y: 1.0, z: 0.0 };
-    pub const Z: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 1.0 };
+    pub const ZERO: Vec3 = Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    pub const X: Vec3 = Vec3 {
+        x: 1.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    pub const Y: Vec3 = Vec3 {
+        x: 0.0,
+        y: 1.0,
+        z: 0.0,
+    };
+    pub const Z: Vec3 = Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 1.0,
+    };
 
     #[inline]
     pub const fn new(x: f64, y: f64, z: f64) -> Self {
@@ -110,12 +132,17 @@ impl Vec3 {
     #[inline]
     pub fn try_normalize(self) -> Option<Vec3> {
         let l = self.length();
-        if l > 0.0 && l.is_finite() { Some(self / l) } else { None }
+        if l > 0.0 && l.is_finite() {
+            Some(self / l)
+        } else {
+            None
+        }
     }
     /// Unit vector in the same direction. Panics on a zero vector (a logic error).
     #[inline]
     pub fn normalize(self) -> Vec3 {
-        self.try_normalize().expect("cannot normalize a zero-length vector")
+        self.try_normalize()
+            .expect("cannot normalize a zero-length vector")
     }
     #[inline]
     pub fn to_array(self) -> [f64; 3] {
@@ -138,9 +165,23 @@ impl Vec3 {
     }
 
     /// Latitude/longitude (radians) of a direction. The vector need not be unit length.
+    /// Rotate by `angle` (radians, right-handed) about the unit vector `axis` (Rodrigues).
+    pub fn rotate_about(self, axis: Vec3, angle: f64) -> Vec3 {
+        let (s, c) = (det::sin(angle), det::cos(angle));
+        self * c + axis.cross(self) * s + axis * (axis.dot(self) * (1.0 - c))
+    }
+
+    /// Component of `self` tangent to the unit sphere at the unit vector `p`.
+    pub fn tangent_at(self, p: Vec3) -> Vec3 {
+        self - p * self.dot(p)
+    }
+
     pub fn to_lat_lon(self) -> LatLon {
         let horiz = (self.x * self.x + self.y * self.y).sqrt();
-        LatLon { lat: det::atan2(self.z, horiz), lon: det::atan2(self.y, self.x) }
+        LatLon {
+            lat: det::atan2(self.z, horiz),
+            lon: det::atan2(self.y, self.x),
+        }
     }
 }
 
@@ -208,7 +249,10 @@ pub struct LatLon {
 
 impl LatLon {
     pub fn from_degrees(lat_deg: f64, lon_deg: f64) -> Self {
-        Self { lat: lat_deg.to_radians(), lon: lon_deg.to_radians() }
+        Self {
+            lat: lat_deg.to_radians(),
+            lon: lon_deg.to_radians(),
+        }
     }
     pub fn to_degrees(self) -> (f64, f64) {
         (self.lat.to_degrees(), self.lon.to_degrees())
@@ -216,7 +260,11 @@ impl LatLon {
     /// Unit vector for this location (see the module docs for the frame convention).
     pub fn to_unit_vector(self) -> Vec3 {
         let cl = det::cos(self.lat);
-        Vec3::new(cl * det::cos(self.lon), cl * det::sin(self.lon), det::sin(self.lat))
+        Vec3::new(
+            cl * det::cos(self.lon),
+            cl * det::sin(self.lon),
+            det::sin(self.lat),
+        )
     }
 }
 
@@ -267,9 +315,104 @@ pub fn stable_sum<I: IntoIterator<Item = f64>>(values: I) -> f64 {
     s.value()
 }
 
+/// Kelvin function kei(x) for x ≥ 0, the shape of a thin elastic plate's
+/// deflection under a point load (Hetényi 1946; Turcotte & Schubert,
+/// *Geodynamics*). Power series (Abramowitz & Stegun 9.9.10–12) for x ≤ 8,
+/// asymptotic expansion of K₀(x·e^{iπ/4}) beyond (A&S 9.7.2), whose
+/// imaginary part is kei. kei(0) = −π/4.
+pub fn kei(x: f64) -> f64 {
+    assert!(x >= 0.0, "kei is defined here for x ≥ 0");
+    if x == 0.0 {
+        return -0.25 * PI;
+    }
+    if x <= 8.0 {
+        let y = 0.25 * x * x;
+        let euler_gamma = 0.577_215_664_901_532_9;
+        let (mut ber, mut bei, mut tail) = (0.0, 0.0, 0.0);
+        // Terms t_j = (−1)^⌊j/2⌋ y^j / (j!)², j = 0, 1, 2, …: even j go to
+        // ber, odd j to bei and (with ψ(j + 1)) to the tail.
+        let mut t = 1.0; // y^j / (j!)²
+        let mut psi = -euler_gamma; // ψ(j + 1)
+        for j in 0..60u32 {
+            if j > 0 {
+                t *= y / (j as f64 * j as f64);
+                psi += 1.0 / j as f64;
+            }
+            let sign = if (j / 2) % 2 == 0 { 1.0 } else { -1.0 };
+            if j % 2 == 0 {
+                ber += sign * t;
+            } else {
+                bei += sign * t;
+                tail += sign * psi * t;
+            }
+            if t < 1e-18 * (1.0 + ber.abs() + bei.abs()) && j > 4 {
+                break;
+            }
+        }
+        return -det::ln(0.5 * x) * bei - 0.25 * PI * ber + tail;
+    }
+    // K₀(z) ≈ √(π/2z)·e^{−z}·Σ a_k / z^k, a_k = (−1)^k ((2k−1)!!)² / (k!·8^k),
+    // with z = x·e^{iπ/4}.
+    let (c, s) = (det::cos(0.25 * PI), det::sin(0.25 * PI));
+    let (zr, zi) = (x * c, x * s);
+    // Σ a_k z^{−k}: z^{−1} = e^{−iπ/4}/x.
+    let (mut sr, mut si) = (1.0, 0.0);
+    let (mut tr, mut ti) = (1.0, 0.0);
+    for k in 1..12u32 {
+        let kf = k as f64;
+        let f = -((2.0 * kf - 1.0) * (2.0 * kf - 1.0)) / (8.0 * kf * x);
+        // t *= f · e^{−iπ/4}
+        let (nr, ni) = (f * (tr * c + ti * s), f * (ti * c - tr * s));
+        tr = nr;
+        ti = ni;
+        sr += tr;
+        si += ti;
+    }
+    // √(π/2z) = √(π/2x)·e^{−iπ/8}; e^{−z} = e^{−zr}·e^{−i·zi}.
+    let amp = (0.5 * PI / x).sqrt() * det::exp(-zr);
+    let phase = -0.125 * PI - zi;
+    let (pr, pi_) = (amp * det::cos(phase), amp * det::sin(phase));
+    pr * si + pi_ * sr
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kei_matches_direct_integration() {
+        // Im K₀(x·e^{iπ/4}) from ∫₀^∞ exp(−z·cosh t) dt, midpoint rule
+        // with 4·10⁵ steps to t = 12 (computed for this test).
+        let reference = [
+            (0.1, -0.776850646536665),
+            (0.5, -0.6715816950943585),
+            (1.0, -0.49499463651873205),
+            (2.0, -0.20240006776470612),
+            (3.0, -0.051121884045985555),
+            (4.0, 0.0021983992949726893),
+            (5.0, 0.01118758650987013),
+            (6.0, 0.007216491544425748),
+            (8.0, 0.00036958395612595086),
+        ];
+        for (x, k) in reference {
+            assert!((kei(x) - k).abs() < 1e-9, "kei({x}) = {} vs {k}", kei(x));
+        }
+        assert_eq!(kei(0.0), -0.25 * PI);
+        // Continuous where the series hands over to the asymptotic form.
+        assert!(
+            (kei(8.0 - 1e-9) - kei(8.0 + 1e-9)).abs() < 1e-8,
+            "{} vs {}",
+            kei(8.0 - 1e-9),
+            kei(8.0 + 1e-9)
+        );
+        // ∫₀^∞ x·kei(x) dx = −1 (a point load is fully compensated).
+        let (mut s, h) = (0.0, 1e-3);
+        for i in 0..30_000 {
+            let x = (i as f64 + 0.5) * h;
+            s += x * kei(x) * h;
+        }
+        assert!((s + 1.0).abs() < 1e-5, "∫x·kei = {s}");
+    }
 
     #[test]
     fn lat_lon_roundtrip() {
