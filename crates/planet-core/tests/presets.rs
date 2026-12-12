@@ -242,6 +242,41 @@ fn airless_moon() {
         placed > 0.0 && placed <= requested * (1.0 + 1e-9),
         "lava {placed} of {requested} m³"
     );
+    // The layered column keeps every end-member's volume: what each change
+    // handed over or took (crater cavities, blankets, lava, flow at depth,
+    // sub-grid overturn) accounts for what is stored, to f32 rounding.
+    let budget = info["column_budget"].as_object().unwrap();
+    let column: f64 = budget
+        .values()
+        .map(|v| v["final_m3"].as_f64().unwrap())
+        .sum();
+    for (member, v) in budget {
+        let off = v["unaccounted_m3"].as_f64().unwrap();
+        assert!(
+            off.abs() < 1e-6 * column,
+            "{member}: {off} m³ unaccounted of {column}"
+        );
+    }
+    // Ejecta sorted by depth of origin still lays down, per end-member,
+    // what the cavities held.
+    let ejecta = info["ejecta_budget"].as_object().unwrap();
+    let sum = |k: &str| -> f64 { ejecta.values().map(|v| v[k].as_f64().unwrap()).sum() };
+    // Ejecta landing on ground that formed later is erased with it.
+    let (dug, laid) = (sum("excavated_m3"), sum("deposited_m3") + sum("erased_m3"));
+    assert!(
+        dug > 0.0 && (laid - dug).abs() < 1e-6 * dug,
+        "{laid} of {dug} m³"
+    );
+    for (member, v) in ejecta {
+        let (x, y) = (
+            v["excavated_m3"].as_f64().unwrap() / dug,
+            (v["deposited_m3"].as_f64().unwrap() + v["erased_m3"].as_f64().unwrap()) / laid,
+        );
+        assert!(
+            (x - y).abs() < 0.005,
+            "{member}: {y} of the ejecta laid down, {x} dug"
+        );
+    }
     // No part of a cell was renewed before its surface formed.
     let age = scalar(&w, "surface_age_resurfaced");
     let exp = w
@@ -355,14 +390,14 @@ fn moon_basin_relaxation_option() {
                 toml::Value::Array(vec![toml::Value::Float(t * GYR), toml::Value::Float(*h)])
             })
             .collect();
+            // Added to the preset's own overrides (its eruption history among them).
+            let sh = c.stage_params.entry("surface_history".into()).or_default();
             let mut lith = toml::Table::new();
             lith.insert("elastic_thickness_table".into(), toml::Value::Array(te));
             let mut relax = toml::Table::new();
             relax.insert("mode".into(), "on".into());
-            let mut t = toml::Table::new();
-            t.insert("lithosphere".into(), toml::Value::Table(lith));
-            t.insert("relaxation".into(), toml::Value::Table(relax));
-            c.stage_params.insert("surface_history".into(), t);
+            sh.insert("lithosphere".into(), toml::Value::Table(lith));
+            sh.insert("relaxation".into(), toml::Value::Table(relax));
         }
         World::generate(c, GenerateOptions::default()).unwrap()
     };
@@ -436,16 +471,20 @@ fn moon_enriched_terrane_and_flow_options() {
         let mut c = PlanetConfig::preset("airless-moon").unwrap();
         c.grid.level = Some(6);
         c.grid.target_spacing_m = None;
-        let mut tect = toml::Table::new();
-        tect.insert("enriched_terrane_fraction".into(), fraction.into());
-        c.stage_params.insert("tectonics".into(), tect);
-        let mut volc = toml::Table::new();
+        // Added to the preset's own overrides (its eruption history among them).
+        c.stage_params
+            .entry("tectonics".into())
+            .or_default()
+            .insert("enriched_terrane_fraction".into(), fraction.into());
+        let sh = c.stage_params.entry("surface_history".into()).or_default();
+        let volc = sh
+            .entry("volcanism")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()
+            .expect("a table");
         volc.insert("enriched_productivity".into(), k.into());
         volc.insert("emplacement".into(), emplacement.into());
         volc.insert("vent_model".into(), vents.into());
-        let mut t = toml::Table::new();
-        t.insert("volcanism".into(), toml::Value::Table(volc));
-        c.stage_params.insert("surface_history".into(), t);
         World::generate(c, GenerateOptions::default()).unwrap()
     };
     let run =

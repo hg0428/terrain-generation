@@ -179,6 +179,198 @@ impl JumpKernel {
     }
 }
 
+/// How fast craters too small for the grid bring material from each depth
+/// up into the surface layer: replacements of the surface layer per unit
+/// N1, split over depth intervals below the layer.
+///
+/// Each crater replaces the surface layer over its interior (with the
+/// cavity's mixture: volume by normalised depth 2(1 − ζ)) and over its
+/// blanket and distal ejecta (share φ as in [`JumpKernel`], with the
+/// depth mixture [`Provenance`] gives for the share of ejecta landing
+/// farther out). Depth ζ is scaled by the crater's excavation depth.
+/// Material from above `layer_m` is the surface layer itself and is left
+/// out.
+#[derive(Debug, Clone)]
+pub struct DepthSupply {
+    /// Interval edges (m below the surface), increasing from `layer_m`.
+    pub edges_m: Vec<f64>,
+    /// Replacements per unit N1 of the surface layer by material from
+    /// each interval.
+    pub rate_per_n1: Vec<f64>,
+    /// Volume dug out of each interval per unit area and unit N1 (m): the
+    /// overturn of the column by the same craters.
+    pub dug_per_n1_m: Vec<f64>,
+}
+
+impl DepthSupply {
+    /// `excavation_m(d_m)`: excavation depth and radius at the surface of
+    /// the excavation cavity (a paraboloid) of a crater of rim diameter
+    /// `d_m`; `per_decade` intervals per decade of depth.
+    pub fn new(
+        bins: &[SmallCraters],
+        spec: &KernelSpec,
+        mu: impl Fn(f64) -> f64,
+        prov: &super::provenance::Provenance,
+        excavation_m: impl Fn(f64) -> (f64, f64),
+        per_decade: f64,
+    ) -> Self {
+        let pi = crate::math::PI;
+        let deepest = bins
+            .iter()
+            .map(|b| excavation_m(b.diameter_km * 1e3).0)
+            .fold(spec.layer_m, f64::max);
+        let decades = det::log10(deepest / spec.layer_m).max(0.0);
+        let k = (decades * per_decade).ceil().max(1.0) as usize;
+        let edges_m: Vec<f64> = (0..=k)
+            .map(|i| spec.layer_m * det::pow(10.0, decades * i as f64 / k as f64))
+            .collect();
+        let mut rate = vec![0.0; k];
+        let mut dug = vec![0.0; k];
+        let nb = prov.depth_bins();
+        let mut w = vec![0.0; nb];
+        // Spread `weight` (per depth bin of a crater with excavation depth
+        // `de`) over the absolute-depth intervals, uniformly within each bin.
+        let spread = |de: f64, w: &[f64], scale: f64, rate: &mut [f64]| {
+            for (j, &wj) in w.iter().enumerate() {
+                if wj <= 0.0 {
+                    continue;
+                }
+                let (z0, z1) = (de * j as f64 / nb as f64, de * (j + 1) as f64 / nb as f64);
+                for (i, r) in rate.iter_mut().enumerate() {
+                    let (a, b) = (edges_m[i].max(z0), edges_m[i + 1].min(z1));
+                    if b > a {
+                        *r += scale * wj * (b - a) / (z1 - z0);
+                    }
+                }
+            }
+        };
+        let interior: Vec<f64> = (0..nb)
+            .map(|j| {
+                let (a, b) = (j as f64 / nb as f64, (j + 1) as f64 / nb as f64);
+                (2.0 * b - b * b) - (2.0 * a - a * a)
+            })
+            .collect();
+        let norm = 1.0 - 1.0 / spec.extent;
+        let ln_e = det::ln(spec.extent);
+        let ln_x = det::ln(spec.distal_extent.max(spec.extent));
+        for b in bins {
+            let n = b.per_n1_km2 * 1e-6;
+            let rr = b.diameter_km * 500.0;
+            let v = b.ejecta_km3 * 1e9;
+            let (de, re) = excavation_m(b.diameter_km * 1e3);
+            if !(n > 0.0 && rr > 0.0 && v > 0.0 && de > spec.layer_m) {
+                continue;
+            }
+            spread(de, &interior, n * pi * rr * rr, &mut rate);
+            // The cavity: (π/2)·re²·de, by depth as the paraboloid.
+            spread(de, &interior, n * 0.5 * pi * re * re * de, &mut dug);
+            let ts = v / (2.0 * pi * rr * rr * norm);
+            for (lo, hi) in [(0.0, ln_e), (ln_e, ln_x)] {
+                if hi <= lo {
+                    continue;
+                }
+                let steps = spec.range_steps;
+                for i in 0..steps {
+                    let q0 = det::exp(lo + (hi - lo) * i as f64 / steps as f64);
+                    let q1 = det::exp(lo + (hi - lo) * (i + 1) as f64 / steps as f64);
+                    let q = (q0 * q1).sqrt();
+                    let area = pi * rr * rr * (q1 * q1 - q0 * q0);
+                    let t = ts / (q * q * q);
+                    let m = mu(q * rr);
+                    let phi = (t * (1.0 + m) / spec.layer_m).min(1.0) / (1.0 + m);
+                    // Share of the ejecta landing beyond q (r⁻³ out to the
+                    // blanket's edge; none beyond it).
+                    let f = ((1.0 / q - 1.0 / spec.extent) / norm).max(0.0);
+                    prov.weights(f, &mut w);
+                    spread(de, &w, n * area * phi, &mut rate);
+                }
+            }
+        }
+        DepthSupply {
+            edges_m,
+            rate_per_n1: rate,
+            dug_per_n1_m: dug,
+        }
+    }
+}
+
+/// Where the material that craters too small for the grid dig out of the
+/// column (below the surface layer) lands: shares of that volume by jump
+/// length². Each crater's dug volume, (π/2)·r_e²·d_e below the layer, is
+/// laid out as its primary ejecta, thickness ∝ (R/r)⁻³ from the rim to
+/// `extent` radii, the jump being the range from the crater's centre. Used
+/// once per epoch on what was dug in it (not a random walk: each volume
+/// moves once).
+#[derive(Debug, Clone)]
+pub struct VolumeKernel {
+    /// (mean jump length², share of the dug volume), shares summing to 1.
+    pub jumps: Vec<(f64, f64)>,
+}
+
+impl VolumeKernel {
+    /// `excavation_m` as for [`DepthSupply::new`]. `None` if no crater
+    /// digs below the surface layer.
+    pub fn new(
+        bins: &[SmallCraters],
+        spec: &KernelSpec,
+        excavation_m: impl Fn(f64) -> (f64, f64),
+    ) -> Option<Self> {
+        let pi = crate::math::PI;
+        let mut acc: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
+        let ln_e = det::ln(spec.extent.max(1.0));
+        let k = spec.range_steps.max(1);
+        // Shares of the blanket's volume per ring (the same for every crater
+        // size): area·q⁻³, normalised.
+        let rings: Vec<(f64, f64)> = (0..k)
+            .map(|i| {
+                let q0 = det::exp(ln_e * i as f64 / k as f64);
+                let q1 = det::exp(ln_e * (i + 1) as f64 / k as f64);
+                let q = (q0 * q1).sqrt();
+                (q, (q1 * q1 - q0 * q0) / (q * q * q))
+            })
+            .collect();
+        let ring_sum: f64 = rings.iter().map(|r| r.1).sum();
+        let mut total = 0.0;
+        for b in bins {
+            let n = b.per_n1_km2 * 1e-6;
+            let rr = b.diameter_km * 500.0;
+            let (de, re) = excavation_m(b.diameter_km * 1e3);
+            if !(n > 0.0 && rr > 0.0 && de > spec.layer_m) {
+                continue;
+            }
+            let z = spec.layer_m / de;
+            let dug = n * 0.5 * pi * re * re * de * (1.0 - (2.0 * z - z * z));
+            for &(q, w) in &rings {
+                let d2 = (q * rr) * (q * rr);
+                let v = dug * w / ring_sum;
+                let key = det::floor(det::log10(d2) * spec.bins_per_decade) as i64;
+                let e = acc.entry(key).or_insert((0.0, 0.0));
+                e.0 += v;
+                e.1 += v * d2;
+                total += v;
+            }
+        }
+        (total > 0.0).then(|| VolumeKernel {
+            jumps: acc.values().map(|&(v, vd)| (vd / v, v / total)).collect(),
+        })
+    }
+
+    /// Weights on the smoothing lengths² of `smooth` (and on no smoothing),
+    /// keeping the mean jump length².
+    pub fn weights(&self, smooth: &LogNodes) -> Dist {
+        let mut d = smooth.empty();
+        for &(s, m) in &self.jumps {
+            smooth.place(s, m, &mut d);
+        }
+        d
+    }
+
+    /// Mean jump length (m), as √(mean length²).
+    pub fn rms_jump_m(&self) -> f64 {
+        self.jumps.iter().map(|j| j.0 * j.1).sum::<f64>().sqrt()
+    }
+}
+
 /// Log-spaced values g_j = s0·e^(j·step), j < n, plus an atom at zero.
 #[derive(Debug, Clone)]
 pub struct LogNodes {
@@ -663,6 +855,106 @@ mod tests {
     use super::*;
     use crate::math::Vec3;
     use crate::rng::SplitMix64;
+
+    fn one_bin_supply() -> DepthSupply {
+        let bins = [SmallCraters {
+            per_n1_km2: 1.0,
+            diameter_km: 1.0,
+            ejecta_km3: 0.01,
+        }];
+        let spec = KernelSpec {
+            extent: 3.0,
+            distal_extent: 30.0,
+            layer_m: 1.0,
+            range_steps: 64,
+            bins_per_decade: 8.0,
+        };
+        let prov = super::super::provenance::Provenance::new(16, 129);
+        DepthSupply::new(&bins, &spec, |_| 0.5, &prov, |_| (100.0, 250.0), 4.0)
+    }
+
+    #[test]
+    fn depth_supply_digs_the_cavity_below_the_surface_layer() {
+        let ds = one_bin_supply();
+        assert_eq!(ds.edges_m.first(), Some(&1.0));
+        assert!((ds.edges_m.last().unwrap() - 100.0).abs() < 1e-9);
+        // (π/2)·re²·de per crater, less the top metre. The cavity is
+        // binned in 16 depth bins and spread evenly inside each, so the top
+        // metre is 1/6.25 of the top bin's share, 2b − b² at b = 1/16.
+        let b = 1.0 / 16.0;
+        let want =
+            1e-6 * 0.5 * crate::math::PI * 250.0 * 250.0 * 100.0 * (1.0 - (2.0 * b - b * b) / 6.25);
+        let got: f64 = ds.dug_per_n1_m.iter().sum();
+        assert!((got - want).abs() < 1e-9 * want, "{got} vs {want}");
+        // Per metre of depth, the paraboloid digs less the deeper it goes
+        // (evenly within the top bin).
+        let per_m: Vec<f64> = ds
+            .dug_per_n1_m
+            .iter()
+            .zip(ds.edges_m.windows(2))
+            .map(|(v, e)| v / (e[1] - e[0]))
+            .collect();
+        assert!(
+            per_m.windows(2).all(|w| w[1] <= w[0] * (1.0 + 1e-12))
+                && per_m[0] > 3.0 * per_m[per_m.len() - 1],
+            "{per_m:?}"
+        );
+    }
+
+    #[test]
+    fn depth_supply_brings_up_mostly_shallow_material() {
+        let ds = one_bin_supply();
+        let per_m: Vec<f64> = ds
+            .rate_per_n1
+            .iter()
+            .zip(ds.edges_m.windows(2))
+            .map(|(v, e)| v / (e[1] - e[0]))
+            .collect();
+        assert!(per_m.iter().all(|&x| x > 0.0));
+        assert!(per_m.windows(2).all(|w| w[1] < w[0]), "{per_m:?}");
+        // The interior alone renews n·π·R² of the layer (all depths
+        // below it); the blanket adds to that.
+        let zeta = 1.0 / 100.0;
+        let interior = 1e-6 * crate::math::PI * 500.0 * 500.0 * (1.0 - (2.0 * zeta - zeta * zeta));
+        let total: f64 = ds.rate_per_n1.iter().sum();
+        assert!(total > interior, "{total} vs {interior}");
+    }
+
+    #[test]
+    fn volume_kernel_lands_dug_material_around_the_crater() {
+        let bins = [SmallCraters {
+            per_n1_km2: 1.0,
+            diameter_km: 1.0,
+            ejecta_km3: 0.01,
+        }];
+        let spec = KernelSpec {
+            extent: 3.0,
+            distal_extent: 30.0,
+            layer_m: 1.0,
+            range_steps: 64,
+            bins_per_decade: 8.0,
+        };
+        let vk = VolumeKernel::new(&bins, &spec, |_| (100.0, 250.0)).unwrap();
+        let share: f64 = vk.jumps.iter().map(|j| j.1).sum();
+        assert!((share - 1.0).abs() < 1e-12);
+        // Between the rim (500 m) and 3 radii: volume per ring ∝ q·q⁻³ dq,
+        // so the mean q² is ∫dq / ∫q⁻² dq = 2 / (2/3) = 3.
+        let rms = vk.rms_jump_m();
+        let want = 500.0 * 3.0f64.sqrt();
+        assert!((rms - want).abs() < 0.01 * want, "{rms} vs {want}");
+        assert!(
+            vk.jumps
+                .iter()
+                .all(|j| j.0 >= 500.0 * 500.0 * 0.99 && j.0 <= 1500.0 * 1500.0 * 1.01)
+        );
+        // Placed on smoothing nodes, the mean length² is kept.
+        let nodes = LogNodes::new(1e4, 1e8, 4.0);
+        let d = vk.weights(&nodes);
+        let mean: f64 = (0..nodes.n).map(|i| d.p[i] * nodes.value(i)).sum();
+        assert!((mean - rms * rms).abs() < 1e-9 * mean);
+        // Nothing digs below the layer: no kernel.
+        assert!(VolumeKernel::new(&bins, &spec, |_| (0.5, 2.0)).is_none());
+    }
 
     #[test]
     fn compound_poisson_keeps_mass_and_mean() {

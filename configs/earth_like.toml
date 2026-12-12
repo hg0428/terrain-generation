@@ -132,23 +132,41 @@ youngs_modulus_pa = 70000000000.0
 id = "lithology"
 process = "core.crust_lithology"
 
-[stage.params.column.anorthositic]
-lunar_feldspathic_highlands = 1.0
+[[stage.params.layers.anorthositic]]
+material = "lunar_upper_crust"
+thickness_fraction = 0.5
 
-[stage.params.column.continental]
-andesite = 0.33
-gabbro = 0.33
-granodiorite = 0.34
+[[stage.params.layers.anorthositic]]
+material = "lunar_lower_crust"
+thickness_fraction = 0.5
 
-[stage.params.column.ice]
-water_ice = 1.0
+[[stage.params.layers.continental]]
+material = "granodiorite"
+thickness_fraction = 0.3
 
-[stage.params.column.oceanic]
-basalt = 0.3
-gabbro = 0.7
+[[stage.params.layers.continental]]
+material = "andesite"
+thickness_fraction = 0.275
 
-[stage.params.column.volcanic]
-basalt = 1.0
+[[stage.params.layers.continental]]
+material = "gabbro"
+thickness_fraction = 0.425
+
+[[stage.params.layers.ice]]
+material = "water_ice"
+thickness_fraction = 1.0
+
+[[stage.params.layers.oceanic]]
+material = "basalt"
+thickness_fraction = 0.298
+
+[[stage.params.layers.oceanic]]
+material = "gabbro"
+thickness_fraction = 0.702
+
+[[stage.params.layers.volcanic]]
+material = "basalt"
+thickness_fraction = 1.0
 
 [stage.params.rename]
 surface_material = "bedrock_material"
@@ -158,7 +176,7 @@ surface_minerals = "bedrock_minerals"
 continental_arc = "andesite"
 craton = "granodiorite"
 highlands = "basalt"
-"highlands:anorthositic" = "lunar_feldspathic_highlands"
+"highlands:anorthositic" = "lunar_upper_crust"
 hotspot_volcano = "basalt"
 ice_plains = "water_ice"
 island_arc = "andesite"
@@ -178,6 +196,8 @@ id = "surface_history"
 process = "core.surface_history"
 
 [stage.params]
+column_layers = 16
+ejecta_provenance = "z_model"
 mantle_material = "peridotite"
 slots = 12
 surface_layer_m = 1.0
@@ -197,7 +217,6 @@ ring_spacing = 1.4142135623730951
 ring_width = 0.03
 
 [stage.params.craters]
-auto_retention_age_s = 3155760000000000.0
 bins_per_octave = 4
 central_peak_fraction = 0.1
 floor_fraction = 0.4
@@ -206,6 +225,7 @@ max_crater_age_s = 132541920000000000.0
 max_diameter_radius_fraction = 1.5
 min_diameter_cells = 3.0
 min_diameter_m = 0.0
+retention_age_s = 3155760000000000.0
 
 [stage.params.crust_inflow]
 cap_fraction_hot = 0.625
@@ -246,22 +266,10 @@ secondary_size_fit = [
 [stage.params.lateral_mixing]
 enabled = true
 epochs_per_decade = 3.0
+from_depth = true
 
 [stage.params.lithosphere]
-elastic_thickness_table = [
-    [
-    123074640000000000.0,
-    30000.0,
-],
-    [
-    116763120000000000.0,
-    50000.0,
-],
-    [
-    37869120000000000.0,
-    100000.0,
-],
-]
+elastic_thickness_table = []
 lava_flexure = "on"
 magma_level_under_load = "column"
 poisson_ratio = 0.25
@@ -278,49 +286,25 @@ te_onset_m = 30000.0
 [stage.params.volcanism]
 dike_length_m = 80000.0
 emplacement = "lakes"
-end_age_s = 37869120000000000.0
 enriched_productivity = 1.0
 episodes = 40
 flow_thickness_m = 35.0
 flow_unit_volume_m3 = 600000000000.0
+lavas = []
 magma_density_model = "fixed"
 magma_temperature_k = 1573.15
 mantle_bulk_modulus_derivative = 4.28
 mantle_bulk_modulus_pa = 126300000000.0
 max_spills = 16
 max_vent_attempts = 24
-mode = "auto"
-rate_table = [
-    [
-    123074640000000000.0,
-    1.0,
-],
-    [
-    100984320000000000.0,
-    1.0,
-],
-    [
-    37869120000000000.0,
-    0.05,
-],
-]
+mode = "off"
+rate_table = []
 source_depth_end_m = 100000.0
 source_depth_start_m = 100000.0
 source_overpressure_pa = 0.0
-start_age_s = 123074640000000000.0
 vent_model = "cells"
 vents_per_episode = 3
-volume_gel_m = 263.6
-
-[[stage.params.volcanism.lavas]]
-magma_density_kg_m3 = 3000.0
-material = "mare_basalt_low_ti"
-share = 0.7
-
-[[stage.params.volcanism.lavas]]
-magma_density_kg_m3 = 3100.0
-material = "mare_basalt_high_ti"
-share = 0.3
+volume_gel_m = 0.0
 
 [[stage]]
 id = "space_weathering"

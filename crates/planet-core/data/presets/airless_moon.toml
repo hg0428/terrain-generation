@@ -33,3 +33,29 @@ reference = "moon"
 [stage_params.tectonics]
 primary_crust = "anorthositic"
 primary_crust_thickness_m = 38000.0
+# A broad near/far-side asymmetry rather than a sharp boundary.
+dichotomy_width = 0.6
+
+# Mare volcanism. The engine has no thermal history yet, so the eruption
+# history is the Moon's: 10⁷ km³ (Head & Wilson 1992; an upper limit per
+# Wieczorek et al. 2006, estimates run 2·10⁶–1.8·10⁷ km³) as a 263.6 m global
+# layer, erupted 3.9–1.2 Ga at a rate flat to 3.2 Ga, then falling to 5%
+# (ages in s: 1 Gyr = 3.15576e16 s), as low- and high-Ti mare basalt.
+[stage_params.surface_history.volcanism]
+mode = "on"
+volume_gel_m = 263.6
+start_age_s = 1.2307464e17
+end_age_s = 3.786912e16
+rate_table = [[1.2307464e17, 1.0], [1.0098432e17, 1.0], [3.786912e16, 0.05]]
+lavas = [
+    { material = "mare_basalt_low_ti", magma_density_kg_m3 = 3000.0, share = 0.7 },
+    { material = "mare_basalt_high_ti", magma_density_kg_m3 = 3100.0, share = 0.3 },
+]
+
+# The Moon's elastic lithosphere against age, from published ranges that
+# vary by basin (the ages joining them are assumptions): 20–60 km for
+# Nectarian and pre-Nectarian loads (Sugano & Heki 2004); ≲25 to >75 km for
+# mare loading at 3.6–3.8 Ga, Imbrium 50–75 km (Solomon & Head 1980); ~100 km
+# for the youngest mare units. 30 km at 3.9 Ga, 50 km at 3.7 Ga, 100 km at 1.2 Ga.
+[stage_params.surface_history.lithosphere]
+elastic_thickness_table = [[1.2307464e17, 30000.0], [1.1676312e17, 50000.0], [3.786912e16, 100000.0]]

@@ -569,6 +569,11 @@ impl SecondaryRenewal {
         }
     }
 
+    /// Depth (m) of the largest secondary crater at ln(range in km): k·d.
+    pub fn crater_depth_m(&self, ln_range_km: f64) -> f64 {
+        self.depth_ratio * det::exp(self.ln_c + self.slope * ln_range_km)
+    }
+
     /// Renewal depth (m) at ln(range in km).
     pub fn depth_m(&self, ln_range_km: f64) -> f64 {
         let kd = self.depth_ratio * det::exp(self.ln_c + self.slope * ln_range_km);

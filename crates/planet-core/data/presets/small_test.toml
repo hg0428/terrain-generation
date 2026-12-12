@@ -18,3 +18,17 @@ stellar_flux_w_m2 = 1000.0
 
 [grid]
 level = 6
+
+# Flood volcanism with the Moon's eruption history (see airless_moon.toml),
+# borrowed so that tests exercise lava; a fictional body has no history of
+# its own until the engine models thermal evolution.
+[stage_params.surface_history.volcanism]
+mode = "on"
+volume_gel_m = 263.6
+start_age_s = 1.2307464e17
+end_age_s = 3.786912e16
+rate_table = [[1.2307464e17, 1.0], [1.0098432e17, 1.0], [3.786912e16, 0.05]]
+lavas = [
+    { material = "mare_basalt_low_ti", magma_density_kg_m3 = 3000.0, share = 0.7 },
+    { material = "mare_basalt_high_ti", magma_density_kg_m3 = 3100.0, share = 0.3 },
+]

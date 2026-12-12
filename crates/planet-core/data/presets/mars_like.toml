@@ -35,3 +35,7 @@ water_gel_m = 20.0
 # (approximate).
 surface_pressure_pa = 610.0
 greenhouse_k = 5.0
+
+# A sharp crustal dichotomy boundary (Mars-like).
+[stage_params.tectonics]
+dichotomy_width = 0.12

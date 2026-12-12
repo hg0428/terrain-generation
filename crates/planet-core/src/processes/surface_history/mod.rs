@@ -82,11 +82,13 @@
 //! craters older than the retention age are not drawn. A stand-in for
 //! erosion until milestone 3.
 
+pub mod column;
 pub mod crater;
 pub mod dike;
 pub mod lateral;
 pub mod lava;
 pub mod population;
+pub mod provenance;
 pub mod relax;
 
 use crate::field::{
@@ -111,7 +113,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const TYPE_NAME: &str = "core.surface_history";
 pub const DESCRIPTION: &str = "Impact cratering and flood volcanism in time order: craters, ejecta and rays, lava, exposure ages";
 
-const INPUTS: [&str; 10] = [
+const INPUTS: [&str; 11] = [
     "elevation_dry",
     "surface_age",
     "bedrock_material",
@@ -119,9 +121,10 @@ const INPUTS: [&str; 10] = [
     "crust_thickness",
     "crust_density",
     "substrate_density",
-    "tectonic_regime",
-    "liquid_water",
+    "elastic_thickness",
     "enriched_terrane",
+    "crust_type",
+    "crust_columns",
 ];
 const OUTPUTS: [&str; 13] = [
     "elevation_resurfaced",
@@ -162,13 +165,11 @@ pub struct CraterParams {
     pub floor_fraction: f64,
     #[serde(default = "d_peak")]
     pub central_peak_fraction: f64,
-    /// Oldest crater kept. Default: `auto_retention_age_s` on mobile-lid bodies
-    /// with liquid water, none otherwise.
+    /// Oldest crater kept. Default: none (all are kept). A stand-in for
+    /// erosion until it is simulated (milestone 3): the Earth-like preset sets
+    /// 100 Myr, which is not a fit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_age_s: Option<f64>,
-    /// 100 Myr: a stand-in until erosion is simulated (milestone 3), not a fit.
-    #[serde(default = "d_auto_ret")]
-    pub auto_retention_age_s: f64,
 }
 
 impl Default for CraterParams {
@@ -273,19 +274,25 @@ impl Default for EjectaParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VolcanismParams {
-    /// `auto` (on for inactive bodies), `on` or `off`.
-    #[serde(default = "d_auto")]
+    /// `on` or `off` (default). Flood volcanism needs an eruption history:
+    /// `volume_gel_m`, `start_age_s`, `end_age_s`, `rate_table` and `lavas`
+    /// have no defaults, because they follow from the body's thermal history,
+    /// which the engine does not yet model (the Moon preset gives the
+    /// Moon's).
+    #[serde(default = "d_off")]
     pub mode: String,
-    /// Total erupted volume as a global equivalent layer (m).
-    #[serde(default = "d_vol")]
+    /// Total erupted volume as a global equivalent layer (m). For the Moon,
+    /// 10⁷ km³ (Head & Wilson 1992; an upper limit per Wieczorek et al. 2006,
+    /// estimates run 2·10⁶–1.8·10⁷ km³) is 263.6 m.
+    #[serde(default)]
     pub volume_gel_m: f64,
-    #[serde(default = "d_v_start")]
-    pub start_age_s: f64,
-    #[serde(default = "d_v_end")]
-    pub end_age_s: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_age_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_age_s: Option<f64>,
     /// Relative eruption rate against age: `[[age_s, rate], ...]`, linearly
     /// interpolated, zero outside start..end.
-    #[serde(default = "d_rate")]
+    #[serde(default)]
     pub rate_table: Vec<[f64; 2]>,
     #[serde(default = "d_episodes")]
     pub episodes: u32,
@@ -387,7 +394,7 @@ pub struct VolcanismParams {
     #[serde(default = "d_src_end")]
     pub source_depth_end_m: f64,
     /// Lava materials, each with its magma density (kg/m³) and share of the volume.
-    #[serde(default = "d_lavas")]
+    #[serde(default)]
     pub lavas: Vec<Lava>,
 }
 
@@ -411,8 +418,15 @@ pub struct LithosphereParams {
     ///   (Arkani-Hamed 1998);
     /// - ~100 km for the youngest mare units (Solomon & Head 1980).
     ///
-    /// Default: 30 km at 3.9 Ga, 50 km at 3.7 Ga, 100 km at 1.2 Ga.
-    #[serde(default = "d_te_table")]
+    /// The Moon preset gives 30 km at 3.9 Ga, 50 km at 3.7 Ga, 100 km at
+    /// 1.2 Ga.
+    ///
+    /// Default (empty): the present-day elastic thickness from
+    /// `core.isostasy`, Te₀, scaled back in time as a conductively cooling
+    /// half-space, Te(t) = Te₀·√((T − t)/T) with T the body's age (Turcotte
+    /// & Schubert, Geodynamics §4.16). An approximation: radiogenic heating
+    /// and convection make real lids thicken more slowly at first.
+    #[serde(default)]
     pub elastic_thickness_table: Vec<[f64; 2]>,
     /// How the magma level sees lava in place when `lava_flexure` is on:
     /// - `column` (default): the real column. Where the plate holds part of
@@ -440,7 +454,18 @@ impl Default for LithosphereParams {
 }
 
 impl LithosphereParams {
-    /// Elastic thickness (m) at `age_s`.
+    /// Elastic thickness (m) at `age_s`: from the table when one is given,
+    /// else today's `te_now_m` scaled back as a cooling half-space over the
+    /// body's age `body_age_s`.
+    pub fn elastic_thickness_at(&self, age_s: f64, te_now_m: f64, body_age_s: f64) -> f64 {
+        if self.elastic_thickness_table.is_empty() {
+            let f = ((body_age_s - age_s) / body_age_s).clamp(0.0, 1.0);
+            return te_now_m * f.sqrt();
+        }
+        self.elastic_thickness(age_s)
+    }
+
+    /// Elastic thickness (m) at `age_s` from the table (not empty).
     pub fn elastic_thickness(&self, age_s: f64) -> f64 {
         let t = &self.elastic_thickness_table;
         // Rows sorted by age, oldest first, at construction.
@@ -463,13 +488,6 @@ fn d_flex_mode() -> String {
 }
 fn d_level_mode() -> String {
     "column".into()
-}
-fn d_te_table() -> Vec<[f64; 2]> {
-    vec![
-        [3.9 * GYR, 30.0e3],
-        [3.7 * GYR, 50.0e3],
-        [1.2 * GYR, 100.0e3],
-    ]
 }
 /// The isostasy stage's defaults.
 fn d_youngs() -> f64 {
@@ -508,6 +526,12 @@ pub struct LateralMixingParams {
     /// how finely it interleaves with resolved craters.
     #[serde(default = "d_epochs_per_decade")]
     pub epochs_per_decade: f64,
+    /// The same craters also dig into the column: they overturn it (what
+    /// each digs out of a depth fills the cavities of the others, so the
+    /// top of the column is gardened to the depth their cavities reach) and
+    /// bring column material up into the surface layer.
+    #[serde(default = "d_true")]
+    pub from_depth: bool,
 }
 
 impl Default for LateralMixingParams {
@@ -548,6 +572,18 @@ pub struct Params {
     pub surface_layer_m: f64,
     #[serde(default)]
     pub lateral_mixing: LateralMixingParams,
+    /// Layers kept per cell in the column of deposits over the crust's own
+    /// layers; beyond it the most alike neighbours merge. Mare soil FeO and
+    /// the exotic profile at level 6 move 0.8 wt% between 8 and 16 and
+    /// < 0.1 between 16 and 64 (airless-moon preset); memory is
+    /// K·(8 + 4·end-members) bytes per cell.
+    #[serde(default = "d_column_layers")]
+    pub column_layers: usize,
+    /// Where ejecta come from in the cavity: `z_model` (shallow material
+    /// lands farthest, the deepest near the rim; Maxwell's Z-model) or
+    /// `cavity_mean` (every range gets the cavity's mean).
+    #[serde(default = "d_provenance")]
+    pub ejecta_provenance: String,
     /// Material excavated from below the crust.
     #[serde(default = "d_mantle")]
     pub mantle_material: String,
@@ -577,9 +613,6 @@ fn d_floor() -> f64 {
 }
 fn d_peak() -> f64 {
     0.1
-}
-fn d_auto_ret() -> f64 {
-    0.1 * GYR
 }
 fn d_extent() -> f64 {
     4.0
@@ -632,22 +665,8 @@ fn d_mix_cap() -> [f64; 3] {
 fn d_reset() -> f64 {
     0.1
 }
-fn d_auto() -> String {
-    "auto".into()
-}
-/// 10⁷ km³ on the Moon (Head & Wilson 1992; an upper limit per Wieczorek
-/// et al. 2006, estimates run 2·10⁶–1.8·10⁷ km³) as a global layer.
-fn d_vol() -> f64 {
-    263.6
-}
-fn d_v_start() -> f64 {
-    3.9 * GYR
-}
-fn d_v_end() -> f64 {
-    1.2 * GYR
-}
-fn d_rate() -> Vec<[f64; 2]> {
-    vec![[3.9 * GYR, 1.0], [3.2 * GYR, 1.0], [1.2 * GYR, 0.05]]
+fn d_off() -> String {
+    "off".into()
 }
 fn d_episodes() -> u32 {
     40
@@ -700,22 +719,14 @@ fn d_src_start() -> f64 {
 fn d_src_end() -> f64 {
     100_000.0
 }
-fn d_lavas() -> Vec<Lava> {
-    vec![
-        Lava {
-            material: "mare_basalt_low_ti".into(),
-            magma_density_kg_m3: 3000.0,
-            share: 0.7,
-        },
-        Lava {
-            material: "mare_basalt_high_ti".into(),
-            magma_density_kg_m3: 3100.0,
-            share: 0.3,
-        },
-    ]
-}
 fn d_layer() -> f64 {
     1.0
+}
+fn d_column_layers() -> usize {
+    16
+}
+fn d_provenance() -> String {
+    "z_model".into()
 }
 fn d_mantle() -> String {
     "peridotite".into()
@@ -744,7 +755,6 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
             "craters.max_diameter_radius_fraction",
             c.max_diameter_radius_fraction,
         ),
-        ("craters.auto_retention_age_s", c.auto_retention_age_s),
         ("ejecta.extent − 1", e.extent - 1.0),
         ("ejecta.continuous_radii − 1", e.continuous_radii - 1.0),
         ("ejecta.ray_clump_angle_rad", e.ray_clump_angle_rad),
@@ -758,10 +768,6 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
         (
             "lateral_mixing.epochs_per_decade",
             p.lateral_mixing.epochs_per_decade,
-        ),
-        (
-            "volcanism.start_age_s − end_age_s",
-            v.start_age_s - v.end_age_s,
         ),
         ("volcanism.source_depth_start_m", v.source_depth_start_m),
         ("volcanism.source_depth_end_m", v.source_depth_end_m),
@@ -778,7 +784,6 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
         ("ejecta.ray_contrast", e.ray_contrast),
         ("ejecta.ray_clump_contrast", e.ray_clump_contrast),
         ("volcanism.volume_gel_m", v.volume_gel_m),
-        ("volcanism.end_age_s", v.end_age_s),
     ] {
         if !(x.is_finite() && x >= 0.0) {
             return bad(format!("{name} must be ≥ 0, got {x}"));
@@ -793,6 +798,18 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
             return bad(format!("{name} must be within [0, 1), got {x}"));
         }
     }
+    if !(2..=255).contains(&p.column_layers) {
+        return bad(format!(
+            "column_layers must be within 2..=255, got {}",
+            p.column_layers
+        ));
+    }
+    if !["z_model", "cavity_mean"].contains(&p.ejecta_provenance.as_str()) {
+        return bad(format!(
+            "ejecta_provenance must be z_model or cavity_mean, got '{}'",
+            p.ejecta_provenance
+        ));
+    }
     let l = &p.lithosphere;
     if !["on", "off"].contains(&l.lava_flexure.as_str()) {
         return bad(format!(
@@ -806,10 +823,9 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
             l.magma_level_under_load
         ));
     }
-    if l.elastic_thickness_table.is_empty()
-        || l.elastic_thickness_table
-            .iter()
-            .any(|r| !(r[0].is_finite() && r[1].is_finite() && r[1] >= 0.0))
+    if l.elastic_thickness_table
+        .iter()
+        .any(|r| !(r[0].is_finite() && r[1].is_finite() && r[1] >= 0.0))
     {
         return bad("lithosphere.elastic_thickness_table needs [age_s, Te_m ≥ 0] pairs".into());
     }
@@ -902,7 +918,26 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
     if v.episodes == 0 || v.vents_per_episode == 0 || v.max_vent_attempts < v.vents_per_episode {
         return bad("volcanism.episodes and vents_per_episode must be ≥ 1, and max_vent_attempts ≥ vents_per_episode".into());
     }
-    if v.lavas.is_empty()
+    match v.mode.as_str() {
+        "on" | "off" => {}
+        "auto" => {
+            return bad("volcanism.mode 'auto' was removed: volcanism no longer switches on by tectonic regime; set mode = \"on\" with an eruption history (volume_gel_m, start_age_s, end_age_s, rate_table, lavas)".into());
+        }
+        m => return bad(format!("volcanism.mode must be 'on' or 'off', got '{m}'")),
+    }
+    let on = v.mode == "on";
+    if on {
+        match (v.start_age_s, v.end_age_s) {
+            (Some(a), Some(b)) if a.is_finite() && b.is_finite() && b >= 0.0 && a > b => {}
+            _ => {
+                return bad("volcanism.mode = on needs start_age_s > end_age_s ≥ 0".into());
+            }
+        }
+        if v.volume_gel_m.is_nan() || v.volume_gel_m <= 0.0 {
+            return bad("volcanism.mode = on needs volume_gel_m > 0".into());
+        }
+    }
+    if (on || !v.lavas.is_empty()) && v.lavas.is_empty()
         || v.lavas
             .iter()
             .any(|l| !(l.share > 0.0 && l.magma_density_kg_m3 > 0.0))
@@ -915,7 +950,7 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
     if v.rate_table
         .iter()
         .any(|r| !(r[0].is_finite() && r[1].is_finite() && r[1] >= 0.0))
-        || v.rate_table.is_empty()
+        || on && v.rate_table.is_empty()
     {
         return bad("volcanism.rate_table needs [age_s, rate ≥ 0] pairs".into());
     }
@@ -928,7 +963,13 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
     Ok(Box::new(SurfaceHistory { p, names }))
 }
 
-/// A sparse mixture of legend components.
+/// One cell's overturn in a mixing epoch: volume moved and taken from below
+/// the column (m), and the column's volumes out and in per end-member (m).
+type Overturned = (f64, f64, Vec<f64>, Vec<f64>);
+/// One cell's surface layer rewritten: thickness replaced (m), the new
+/// composition, and the volumes removed per end-member (m).
+type Rewritten = (f64, Vec<f64>, Vec<f64>);
+
 /// A sparse mixture of legend components: (id, amount) sorted by id. A
 /// small sorted vector, since cells hold a handful of components.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -985,6 +1026,10 @@ fn mix_add(into: &mut Mix, from: &Mix, weight: f64) {
 
 /// Exposure-age bins per decade of age.
 const EXPOSURE_BINS_PER_DECADE: u32 = 4;
+/// Depth bins of an excavation cavity for the ejecta's provenance.
+const PROV_DEPTH_BINS: usize = 16;
+/// Ejecta mixtures tabulated per crater at F^(1/3) = i/PROV_NODES.
+const PROV_NODES: usize = 32;
 
 /// Logarithmic age bins for the `surface_exposure_ages` field: [0, 1 Myr), then
 /// `per_decade` bins per decade up to the body's age, the last one open.
@@ -1172,19 +1217,20 @@ impl Process for SurfaceHistory {
                 Unit::density(),
                 "",
             ),
-            FieldSpec::new(
-                n("tectonic_regime"),
-                FieldKind::Global,
-                Unit::dimensionless(),
-                "",
-            ),
-            FieldSpec::new(
-                n("liquid_water"),
-                FieldKind::Global,
-                Unit::dimensionless(),
-                "",
-            ),
+            FieldSpec::new(n("elastic_thickness"), FieldKind::Global, Unit::meter(), ""),
             FieldSpec::scalar(n("enriched_terrane"), Unit::dimensionless(), ""),
+            FieldSpec::new(
+                n("crust_type"),
+                FieldKind::Categorical,
+                Unit::dimensionless(),
+                "",
+            ),
+            FieldSpec::new(
+                n("crust_columns"),
+                FieldKind::Global,
+                Unit::dimensionless(),
+                "",
+            ),
         ]
     }
     fn outputs(&self) -> Vec<FieldSpec> {
@@ -1283,13 +1329,12 @@ impl Process for SurfaceHistory {
         let crust_h = inputs.scalar(nm("crust_thickness"))?;
         let crust_rho = inputs.scalar(nm("crust_density"))?;
         let mantle_rho = inputs.number(nm("substrate_density"))?;
-        let regime = inputs.text(nm("tectonic_regime"))?;
-        let liquid = inputs.number(nm("liquid_water"))? > 0.5;
         let terrane = inputs.scalar(nm("enriched_terrane"))?;
+        // Today's elastic thickness, for loads when no table is given.
+        let te_now = inputs.number(nm("elastic_thickness"))?;
+        let body_age = ctx.planet.body.age_s;
 
-        let retention = cp
-            .retention_age_s
-            .or_else(|| (regime == "mobile_lid" && liquid).then_some(cp.auto_retention_age_s));
+        let retention = cp.retention_age_s;
         let t_gen = ctx
             .planet
             .body
@@ -1297,11 +1342,9 @@ impl Process for SurfaceHistory {
             .min(cp.max_crater_age_s)
             .min(retention.unwrap_or(f64::INFINITY));
         let d_min = self.smallest_diameter(ctx);
-        let volcanism = match vp.mode.as_str() {
-            "on" => true,
-            "off" => false,
-            _ => regime == "inactive",
-        } && vp.volume_gel_m > 0.0;
+        let volcanism = vp.mode == "on" && vp.volume_gel_m > 0.0;
+        // Validated present when on.
+        let (v_start, v_end) = (vp.start_age_s.unwrap_or(0.0), vp.end_age_s.unwrap_or(0.0));
 
         // Legend: bedrock minerals plus mantle and lava materials.
         let material_of = |id: &str| {
@@ -1361,8 +1404,85 @@ impl Process for SurfaceHistory {
             let loads: Vec<f64> = lava_mats.iter().map(|m| m.bulk_density_kg_m3).collect();
             (mantle_column, magma, loads, report)
         });
+        // End-members of the column: each crust layer material, the mantle,
+        // each lava (kept apart from a crust layer of the same rock so that
+        // lava in the column can be counted).
+        let crust_type = inputs.categorical(nm("crust_type"))?;
+        let columns_in = match inputs.global(nm("crust_columns"))? {
+            crate::field::GlobalValue::Record(v) => v,
+            _ => return Err(fail("crust_columns must be a record".into())),
+        };
+        let mut member_mats: Vec<&crate::material::Material> = Vec::new();
+        let mut member_labels: Vec<String> = Vec::new();
+        // Per crust-type label: (end-member, thickness fraction), top first.
+        let mut type_layers: Vec<Vec<(usize, f64)>> = vec![Vec::new(); crust_type.labels.len()];
+        let present: std::collections::BTreeSet<u32> = crust_type.values.iter().copied().collect();
+        for &t in &present {
+            let label = &crust_type.labels[t as usize];
+            let layers = columns_in
+                .get(label)
+                .and_then(|c| c.get("layers"))
+                .and_then(|l| l.as_array())
+                .ok_or_else(|| {
+                    fail(format!(
+                        "crust_columns has no layers for crust type '{label}'"
+                    ))
+                })?;
+            for l in layers {
+                let id = l.get("material").and_then(|v| v.as_str());
+                let f = l.get("thickness_fraction").and_then(|v| v.as_f64());
+                let (Some(id), Some(f)) = (id, f) else {
+                    return Err(fail(format!("bad layer in crust_columns.{label}")));
+                };
+                let tag = format!("crust:{id}");
+                let m = match member_labels.iter().position(|x| *x == tag) {
+                    Some(m) => m,
+                    None => {
+                        member_mats.push(material_of(id)?);
+                        member_labels.push(tag);
+                        member_labels.len() - 1
+                    }
+                };
+                type_layers[t as usize].push((m, f));
+            }
+        }
+        // The surface layer starts as each cell's bedrock: an end-member of
+        // its own unless a crust layer is the same rock.
+        let used_bedrock: BTreeSet<u32> = bedrock.values.iter().copied().collect();
+        let mut surface_member: Vec<Option<usize>> = vec![None; bedrock.labels.len()];
+        for &b in &used_bedrock {
+            let id = &bedrock.labels[b as usize];
+            let mat = ctx.materials.material(id).ok_or_else(|| {
+                fail(format!(
+                    "bedrock_material label '{id}' is not a material: the surface layer is followed by material"
+                ))
+            })?;
+            let m = match member_labels
+                .iter()
+                .position(|x| *x == format!("crust:{id}") || *x == format!("surface:{id}"))
+            {
+                Some(m) => m,
+                None => {
+                    member_mats.push(mat);
+                    member_labels.push(format!("surface:{id}"));
+                    member_labels.len() - 1
+                }
+            };
+            surface_member[b as usize] = Some(m);
+        }
+        let mantle_member = member_mats.len();
+        member_mats.push(mantle);
+        member_labels.push(format!("mantle:{}", mantle.def.id));
+        let lava_member0 = member_mats.len();
+        for (i, m) in lava_mats.iter().enumerate() {
+            member_mats.push(m);
+            member_labels.push(format!("lava{i}:{}", m.def.id));
+        }
+        let lava_end = member_mats.len();
+        let members = member_mats.len();
+
         let mut legend: Vec<String> = minerals_in.legend.clone();
-        for m in std::iter::once(mantle).chain(lava_mats.iter().copied()) {
+        for m in member_mats.iter().copied() {
             for k in m.def.minerals.keys() {
                 if !legend.contains(k) {
                     legend.push(k.clone());
@@ -1373,8 +1493,47 @@ impl Process for SurfaceHistory {
         let material_mix = |m: &crate::material::Material| -> Mix {
             Mix::from_parts(m.def.minerals.iter().map(|(k, f)| (id_of(k), *f)))
         };
-        let mantle_mix = material_mix(mantle);
-        let lava_mixes: Vec<Mix> = lava_mats.iter().map(|m| material_mix(m)).collect();
+        let member_mixes: Vec<Mix> = member_mats.iter().map(|m| material_mix(m)).collect();
+        // The bedrock minerals must be the bedrock material's own: the
+        // surface layer is followed as that material.
+        for c in 0..n {
+            let b = bedrock.values[c] as usize;
+            let m = surface_member[b].expect("a member for each bedrock in use");
+            let mut got = Mix::from_parts(minerals_in.cell(c));
+            let total = got.total();
+            if total > 0.0 {
+                got.scale(1.0 / total);
+            }
+            let want = &member_mixes[m];
+            let mut diff = Mix::new();
+            mix_add(&mut diff, &got, 1.0);
+            mix_add(&mut diff, want, -1.0 / want.total().max(1e-300));
+            let off: f64 = diff.iter().map(|(_, v)| v.abs()).sum();
+            if off > 1e-6 {
+                return Err(fail(format!(
+                    "bedrock_minerals at cell {c} differ from material '{}' (L1 {off:.2e}); the surface history follows the bedrock as its material",
+                    bedrock.labels[b]
+                )));
+            }
+        }
+        // End-member volumes (or fractions) to a mineral mixture. Materials
+        // mix by mass; the column is in volume, so weight by bulk density.
+        let member_rho: Vec<f64> = member_mats.iter().map(|m| m.bulk_density_kg_m3).collect();
+        let to_minerals = |v: &[f64]| -> Option<Mix> {
+            let mut out = Mix::new();
+            let mut total = 0.0;
+            for (m, &x) in v.iter().enumerate() {
+                if x > 0.0 {
+                    let w = x * member_rho[m];
+                    mix_add(&mut out, &member_mixes[m], w);
+                    total += w;
+                }
+            }
+            (total > 0.0).then(|| {
+                out.scale(1.0 / total);
+                out
+            })
+        };
         let mut labels = bedrock.labels.clone();
         let lava_label: Vec<u32> = vp
             .lavas
@@ -1389,19 +1548,100 @@ impl Process for SurfaceHistory {
             .collect();
 
         // Surface state.
-        let mut comp: Vec<Mix> = (0..n)
-            .map(|c| Mix::from_parts(minerals_in.cell(c)))
-            .collect();
         let mut material = bedrock.values.clone();
         let mut age = surface_age.to_vec();
         let bins = ExposureBins::new(EXPOSURE_BINS_PER_DECADE, ctx.planet.body.age_s);
         let mut exposure: Vec<Mix> = surface_age.iter().map(|&t| bins.single(t)).collect();
         let mut lava = vec![0.0; n];
-        // The column above the Moho: original crust (thinned by excavation,
-        // thickened by ejecta) and lava still in place.
-        let mut crust = crust_h.to_vec();
+        // The column above the Moho, in layers: the crust's own layers at
+        // first, then deposits (ejecta, lava) on top. Its top
+        // `surface_layer_m` is the surface layer, one well-mixed layer whose
+        // composition is the output; it starts as the bedrock. `crust` and
+        // `lava_col` are the column's totals (non-lava and lava), kept in
+        // step after every change.
+        let mut cols = column::Columns::new(n, p.column_layers, members);
+        let surface_l = p.surface_layer_m;
+        let unit_of = |m: usize| -> Vec<f64> {
+            let mut u = vec![0.0; members];
+            u[m] = 1.0;
+            u
+        };
+        for c in 0..n {
+            let mut layers: Vec<(f64, Vec<f64>)> = Vec::new();
+            let skin = surface_l.min(crust_h[c]);
+            let sm = surface_member[bedrock.values[c] as usize].expect("a member");
+            if skin > 0.0 {
+                layers.push((skin, unit_of(sm)));
+            }
+            let mut cut = skin;
+            for &(m, f) in &type_layers[crust_type.values[c] as usize] {
+                let mut t = crust_h[c] * f;
+                let take = cut.min(t);
+                t -= take;
+                cut -= take;
+                if t > 0.0 {
+                    layers.push((t, unit_of(m)));
+                }
+            }
+            let refs: Vec<(f64, &[f64])> = layers.iter().map(|(t, v)| (*t, &v[..])).collect();
+            cols.set(c, &refs);
+        }
+        cols.set_surface(surface_l);
+        // The surface layer's composition as end-member fractions (`out`
+        // cleared first); false where the column is empty.
+        let surface_of = |cols: &column::Columns, c: usize, out: &mut [f64]| -> bool {
+            out.iter_mut().for_each(|x| *x = 0.0);
+            let got = cols.sample_top(c, surface_l, out);
+            if got > 0.0 {
+                out.iter_mut().for_each(|x| *x /= got);
+                true
+            } else {
+                false
+            }
+        };
+        let lava_in = |cols: &column::Columns, c: usize| -> f64 {
+            (lava_member0..lava_end).map(|m| cols.amount(c, m)).sum()
+        };
+        let mut crust: Vec<f64> = (0..n).map(|c| cols.total(c)).collect();
+        // Volume budget of the column per end-member (m³), from what each
+        // change hands to the column or takes from it; the stage reports
+        // how far the stored column departs from it.
+        let column_volume = |cols: &column::Columns| -> Vec<f64> {
+            (0..members)
+                .map(|m| {
+                    let mut acc = NeumaierSum::new();
+                    for (c, a) in areas_m2.iter().enumerate() {
+                        acc.add(cols.amount(c, m) * a);
+                    }
+                    acc.value()
+                })
+                .collect()
+        };
+        let col_initial = column_volume(&cols);
+        let mut col_added = vec![NeumaierSum::new(); members];
+        let mut col_removed = vec![NeumaierSum::new(); members];
+        // Ejecta per end-member: dug out of cavities (with mantle below the
+        // column) and laid down in blankets.
+        let mut ej_excavated = vec![NeumaierSum::new(); members];
+        let mut ej_deposited = vec![NeumaierSum::new(); members];
+        // Ejecta landing on ground that formed later (erased with it), and
+        // distal ejecta beyond the blanket (on top of the volume dug: the
+        // (r/R)⁻³ profile is normalised inside the blanket).
+        let mut ej_erased = vec![NeumaierSum::new(); members];
+        let mut ej_distal = vec![NeumaierSum::new(); members];
         let mut lava_col = vec![0.0; n];
+        macro_rules! sync_column {
+            ($c:expr) => {{
+                let c = $c;
+                let l = lava_in(&cols, c);
+                lava_col[c] = l;
+                crust[c] = cols.total(c) - l;
+            }};
+        }
         let mut ejecta_lost = NeumaierSum::new();
+        // Sub-grid overturn of the column (volume moved, and the part of it
+        // exchanged with the mantle below the column).
+        let (mut overturn_m3, mut overturn_substrate_m3) = (NeumaierSum::new(), NeumaierSum::new());
 
         // Events: impacts (filtered by the tectonic surface age) and eruptions.
         let generated = population::draw(
@@ -1424,10 +1664,8 @@ impl Process for SurfaceHistory {
         if volcanism {
             let total = vp.volume_gel_m * 4.0 * crate::math::PI * r2;
             let k = vp.episodes as usize;
-            let dt = (vp.start_age_s - vp.end_age_s) / k as f64;
-            let ages: Vec<f64> = (0..k)
-                .map(|i| vp.start_age_s - (i as f64 + 0.5) * dt)
-                .collect();
+            let dt = (v_start - v_end) / k as f64;
+            let ages: Vec<f64> = (0..k).map(|i| v_start - (i as f64 + 0.5) * dt).collect();
             let weights: Vec<f64> = ages.iter().map(|&t| rate_at(&vp.rate_table, t)).collect();
             let wsum: f64 = weights.iter().sum();
             if wsum <= 0.0 {
@@ -1449,28 +1687,36 @@ impl Process for SurfaceHistory {
         let small = lateral::small_crater_bins(d_min / 1000.0, s, ep.bulking, 400);
         let lm = &p.lateral_mixing;
         let mix_spacing = r * (4.0 * crate::math::PI / n as f64).sqrt();
+        let prov = provenance::Provenance::new(PROV_DEPTH_BINS, 129);
+        let ln_unit = det::ln(ep.mixing_range_unit_m);
+        // As `mix_ratio` for resolved craters.
+        let small_mu = |range_m: f64| {
+            let mu = ep.mixing_coefficient
+                * det::exp(ep.mixing_exponent * (det::ln(range_m.max(1e-12)) - ln_unit));
+            if mu > ep.mixing_cap[0] {
+                ep.mixing_cap[1] * mu + ep.mixing_cap[2]
+            } else {
+                mu
+            }
+        };
+        let small_spec = lateral::KernelSpec {
+            extent: ep.extent,
+            distal_extent: ep.ray_extent,
+            layer_m: p.surface_layer_m,
+            range_steps: 64,
+            bins_per_decade: 8.0,
+        };
+        // Cumulative ejecta of the unresolved craters per unit N1 (m):
+        // ∫ (π/8)·depth·D² dN over 10 m … d_min.
+        let unresolved_per_n1_m = {
+            let mut acc = NeumaierSum::new();
+            for b in &small {
+                acc.add(b.per_n1_km2 * b.ejecta_km3);
+            }
+            acc.value() * 1000.0 // km³ per km² is km
+        };
         let lateral_mixing = if lm.enabled && cp.flux_scale > 0.0 && t_gen > 0.0 {
-            let ln_unit = det::ln(ep.mixing_range_unit_m);
-            let kernel = lateral::JumpKernel::new(
-                &small,
-                &lateral::KernelSpec {
-                    extent: ep.extent,
-                    distal_extent: ep.ray_extent,
-                    layer_m: p.surface_layer_m,
-                    range_steps: 64,
-                    bins_per_decade: 8.0,
-                },
-                |range_m| {
-                    // As `mix_ratio` for resolved craters.
-                    let mu = ep.mixing_coefficient
-                        * det::exp(ep.mixing_exponent * (det::ln(range_m.max(1e-12)) - ln_unit));
-                    if mu > ep.mixing_cap[0] {
-                        ep.mixing_cap[1] * mu + ep.mixing_cap[2]
-                    } else {
-                        mu
-                    }
-                },
-            );
+            let kernel = lateral::JumpKernel::new(&small, &small_spec, small_mu);
             (!kernel.jumps.is_empty()).then(|| {
                 // Beyond a smoothing length of 2πR the field is uniform.
                 let max_len = 2.0 * crate::math::PI * r;
@@ -1483,6 +1729,33 @@ impl Process for SurfaceHistory {
             })
         } else {
             None
+        };
+        // Sub-grid craters digging below the mixed zone.
+        // Sub-grid craters digging the column: how much from each depth,
+        // and where it lands (weights on the smoothing lengths).
+        let excavation_m = |d_m: f64| {
+            let dt = transient_diameter(d_m, PIKE_TRANSITION_KM * 1000.0 * s);
+            (EXCAVATION_DEPTH_RATIO * dt, 0.5 * dt)
+        };
+        let mut landing_rms_m = None;
+        let depth_supply = match &lateral_mixing {
+            Some((_, _, smooth, _)) if lm.from_depth => {
+                lateral::VolumeKernel::new(&small, &small_spec, excavation_m).map(|vk| {
+                    landing_rms_m = Some(vk.rms_jump_m());
+                    (
+                        lateral::DepthSupply::new(
+                            &small,
+                            &small_spec,
+                            small_mu,
+                            &prov,
+                            excavation_m,
+                            4.0,
+                        ),
+                        vk.weights(smooth),
+                    )
+                })
+            }
+            _ => None,
         };
         if lateral_mixing.is_some() {
             // Epoch boundaries: per decade of N1 down to 1 Myr, the present,
@@ -1520,7 +1793,6 @@ impl Process for SurfaceHistory {
             }
         }
         let mut mixing_epochs = 0usize;
-        let comp_species = legend.len();
 
         events.sort_by(|a, b| {
             b.age().total_cmp(&a.age()).then_with(|| match (a, b) {
@@ -1566,7 +1838,7 @@ impl Process for SurfaceHistory {
         ];
         let spacing = r * (4.0 * crate::math::PI / n as f64).sqrt();
         let source_at = |t: f64| {
-            let f = ((vp.start_age_s - t) / (vp.start_age_s - vp.end_age_s)).clamp(0.0, 1.0);
+            let f = ((v_start - t) / (v_start - v_end)).clamp(0.0, 1.0);
             vp.source_depth_start_m + f * (vp.source_depth_end_m - vp.source_depth_start_m)
         };
         let share_sum: f64 = vp.lavas.iter().map(|l| l.share).sum();
@@ -1581,7 +1853,7 @@ impl Process for SurfaceHistory {
             .iter()
             .filter_map(|e| {
                 if let Event::Eruption { age_s, .. } = e {
-                    Some(lith.elastic_thickness(*age_s))
+                    Some(lith.elastic_thickness_at(*age_s, te_now, body_age))
                 } else {
                     None
                 }
@@ -1612,6 +1884,67 @@ impl Process for SurfaceHistory {
         let mut subsidence = vec![0.0; n];
         // Lava mass in place (kg/m²), for the column above each source.
         let mut lava_mass = vec![0.0; n];
+        let mut lava_unit = vec![0.0; members];
+        // Ejecta provenance and per-crater scratch.
+        let z_model = p.ejecta_provenance == "z_model";
+        let mut cavity: Vec<f64> = Vec::new();
+        let mantle_unit: Vec<f32> = (0..members)
+            .map(|m| if m == mantle_member { 1.0 } else { 0.0 })
+            .collect();
+        let mut node_vecs: Vec<Vec<f64>> = Vec::new();
+        let mut primary: Vec<f64> = Vec::new();
+        let mut conc_of: Vec<f64> = Vec::new();
+        let mut depth_w = vec![0.0; PROV_DEPTH_BINS];
+        let mut f_of: Vec<f64> = Vec::new();
+        let mut local = vec![0.0; members];
+        let mut deposit: Vec<f64> = Vec::new();
+        let mut before: Vec<(usize, f64)> = Vec::new();
+        let (mut pool, mut taken) = (vec![0.0; members], vec![0.0; members]);
+        // Crust that flows at depth (relaxation, collapse inflow) leaves and
+        // arrives at the base of the column. Material arriving with no
+        // source in the region (relaxation draws from beyond it) is the
+        // crust type's lowest layer.
+        macro_rules! reconcile_bottom {
+            ($before:expr) => {{
+                pool.iter_mut().for_each(|x| *x = 0.0);
+                for &(c, b) in $before.iter() {
+                    let d = crust[c] - b;
+                    if d < 0.0 {
+                        taken.iter_mut().for_each(|x| *x = 0.0);
+                        cols.remove_bottom(c, -d, &mut taken);
+                        for (m, (pl, t)) in pool.iter_mut().zip(&taken).enumerate() {
+                            *pl += t * areas_m2[c];
+                            col_removed[m].add(t * areas_m2[c]);
+                        }
+                    }
+                }
+                let sourced = pool.iter().sum::<f64>() > 0.0;
+                for &(c, b) in $before.iter() {
+                    let d = crust[c] - b;
+                    if d > 0.0 {
+                        if sourced {
+                            cols.push_bottom(c, d, &pool);
+                            let total: f64 = pool.iter().sum();
+                            for (m, x) in pool.iter().enumerate() {
+                                col_added[m].add(d * areas_m2[c] * x / total);
+                            }
+                        } else {
+                            let m = type_layers[crust_type.values[c] as usize]
+                                .last()
+                                .expect("a layer")
+                                .0;
+                            local.iter_mut().for_each(|x| *x = 0.0);
+                            local[m] = 1.0;
+                            cols.push_bottom(c, d, &local);
+                            col_added[m].add(d * areas_m2[c]);
+                        }
+                    }
+                }
+                for &(c, _) in $before.iter() {
+                    sync_column!(c);
+                }
+            }};
+        }
         let mut episode_added = vec![0.0; n];
         let mut touched: Vec<usize> = Vec::new();
         // Basin relaxation.
@@ -1857,9 +2190,13 @@ impl Process for SurfaceHistory {
                             episode_added[c] += added;
                             lava_mass[c] += added * rho_load;
                             lava[c] += added;
-                            lava_col[c] += added;
+                            lava_unit.iter_mut().for_each(|x| *x = 0.0);
+                            lava_unit[lava_member0 + which] = 1.0;
+                            cols.push_top(c, added, &lava_unit);
+                            col_added[lava_member0 + which].add(added * areas_m2[c]);
+                            // Only lava is added: the crust below is unchanged.
+                            lava_col[c] = lava_in(&cols, c);
                             elev[c] = new_level;
-                            comp[c] = lava_mixes[which].clone();
                             material[c] = lava_label[which];
                             age[c] = age[c].min(*age_s);
                             exposure[c] = bins.single(*age_s);
@@ -1896,7 +2233,7 @@ impl Process for SurfaceHistory {
                     // ground (and the Moho with it) sinks by the deflection.
                     if let Some(flex) = &flexure {
                         if !touched.is_empty() {
-                            let te = lith.elastic_thickness(*age_s);
+                            let te = lith.elastic_thickness_at(*age_s, te_now, body_age);
                             let d = crate::processes::flexure::rigidity(
                                 lith.youngs_modulus_pa,
                                 lith.poisson_ratio,
@@ -1935,42 +2272,203 @@ impl Process for SurfaceHistory {
                             weights.locate(cp.flux_scale * (n1(a.min(*from_s) / GYR) - n1_end))
                         })
                         .collect();
-                    let k = comp_species;
-                    let mut dense = vec![0.0; n * k];
-                    for (c, m) in comp.iter().enumerate() {
-                        for (id, f) in m.iter() {
-                            dense[c * k + id as usize] = f;
+                    use rayon::prelude::*;
+                    let k = members;
+                    let l2s: Vec<f64> = (0..smooth.n).map(|i| smooth.value(i)).collect();
+                    // The surface layer of every cell, as end-member fractions.
+                    let mut skin = vec![0.0; n * k];
+                    {
+                        let cols = &cols;
+                        skin.par_chunks_mut(k).enumerate().for_each(|(c, sk)| {
+                            surface_of(cols, c, sk);
+                        });
+                    }
+                    if let Some((ds, landing)) = &depth_supply {
+                        let nk = ds.rate_per_n1.len();
+                        let edges = &ds.edges_m;
+                        let base = edges[nk];
+                        let dn1_of = |c: usize| {
+                            let a = age[c].min(t_gen);
+                            (cp.flux_scale * (n1(a.min(*from_s) / GYR) - n1_end)).max(0.0)
+                        };
+                        // 1. What the craters dig out of each interval below
+                        // the surface layer (mantle below the column): share
+                        // g of each, volume `moved`, of which `substrate` from
+                        // below the column; `out` is the column's part.
+                        struct Dug {
+                            g: Vec<f64>,
+                            moved: f64,
+                            substrate: f64,
+                            out: Vec<f64>,
+                            pool: Vec<f64>,
+                        }
+                        let dug: Vec<Option<Dug>> = {
+                            let cols = &cols;
+                            (0..n)
+                                .into_par_iter()
+                                .map(|c| {
+                                    at[c]?;
+                                    let dn1 = dn1_of(c);
+                                    let col = cols.get(c);
+                                    let mut d = Dug {
+                                        g: vec![0.0; nk],
+                                        moved: 0.0,
+                                        substrate: 0.0,
+                                        out: vec![0.0; k],
+                                        pool: vec![0.0; k],
+                                    };
+                                    let mut piece = vec![0.0; k];
+                                    for i in 0..nk {
+                                        let h = edges[i + 1] - edges[i];
+                                        let g = 1.0 - det::exp(-ds.dug_per_n1_m[i] * dn1 / h);
+                                        if g <= 0.0 {
+                                            continue;
+                                        }
+                                        d.g[i] = g;
+                                        piece.iter_mut().for_each(|x| *x = 0.0);
+                                        let found =
+                                            col.sample_range(edges[i], edges[i + 1], &mut piece);
+                                        for (o, x) in d.out.iter_mut().zip(&piece) {
+                                            *o += g * x;
+                                        }
+                                        piece[mantle_member] += h - found;
+                                        for (p, x) in d.pool.iter_mut().zip(&piece) {
+                                            *p += g * x;
+                                        }
+                                        d.moved += g * h;
+                                        d.substrate += g * (h - found);
+                                    }
+                                    (d.moved > 0.0).then_some(d)
+                                })
+                                .collect()
+                        };
+                        // 2. It lands as ejecta around each crater: the
+                        // mixture arriving at each cell, by volume.
+                        let mut dense = vec![0.0; n * k];
+                        for (c, d) in dug.iter().enumerate() {
+                            if let Some(d) = d {
+                                dense[c * k..(c + 1) * k].copy_from_slice(&d.pool);
+                            }
+                        }
+                        let mut arriving: Vec<f64> =
+                            dense.iter().map(|x| x * landing.zero).collect();
+                        cascade.accumulate(k, &dense, &l2s, |_, i| landing.p[i], &mut arriving);
+                        // 3. What lands refills what was dug; the surface
+                        // layer takes material from each depth.
+                        let per_cell: Vec<Option<Overturned>> = cols
+                            .par_cells()
+                            .zip(skin.par_chunks_mut(k))
+                            .zip(crust.par_iter_mut().zip(lava_col.par_iter_mut()))
+                            .enumerate()
+                            .map(|(c, ((mut col, sk), (crust_c, lava_c)))| {
+                                let d = dug[c].as_ref()?;
+                                let arr = &arriving[c * k..(c + 1) * k];
+                                let with: &[f64] = if arr.iter().sum::<f64>() > 0.0 {
+                                    arr
+                                } else {
+                                    &d.pool
+                                };
+                                let total: f64 = with.iter().map(|x| x.max(0.0)).sum();
+                                let into: Vec<f64> = with
+                                    .iter()
+                                    .map(|x| (d.moved - d.substrate) * x.max(0.0) / total)
+                                    .collect();
+                                // Keep the gardened part (g ≥ 1/2) and the
+                                // dug zone apart from what lies below them.
+                                if let Some(i) = (0..nk).rev().find(|&i| d.g[i] >= 0.5) {
+                                    col.split_at(edges[i + 1]);
+                                }
+                                col.split_at(base);
+                                col.exchange(edges, &d.g, with);
+                                let lv: f64 = (lava_member0..lava_end).map(|m| col.amount(m)).sum();
+                                *lava_c = lv;
+                                *crust_c = col.total() - lv;
+                                // The surface layer: material from each
+                                // interval, as it is after the refill.
+                                let dn1 = dn1_of(c);
+                                let mut acc = vec![0.0; k];
+                                let mut piece = vec![0.0; k];
+                                let mut rate = 0.0;
+                                for i in 0..nk {
+                                    let ri = ds.rate_per_n1[i];
+                                    if ri <= 0.0 {
+                                        continue;
+                                    }
+                                    let h = edges[i + 1] - edges[i];
+                                    piece.iter_mut().for_each(|x| *x = 0.0);
+                                    let found =
+                                        col.sample_range(edges[i], edges[i + 1], &mut piece);
+                                    piece[mantle_member] += h - found;
+                                    for (a, x) in acc.iter_mut().zip(&piece) {
+                                        *a += ri * x / h;
+                                    }
+                                    rate += ri;
+                                }
+                                let v = 1.0 - det::exp(-rate * dn1);
+                                if v > 0.0 && rate > 0.0 {
+                                    for (x, a) in sk.iter_mut().zip(&acc) {
+                                        *x = (1.0 - v) * *x + v * a / rate;
+                                    }
+                                }
+                                Some((d.moved, d.substrate, d.out.clone(), into))
+                            })
+                            .collect();
+                        for (c, r) in per_cell.into_iter().enumerate() {
+                            let Some((moved, substrate, out, into)) = r else {
+                                continue;
+                            };
+                            overturn_m3.add(moved * areas_m2[c]);
+                            overturn_substrate_m3.add(substrate * areas_m2[c]);
+                            for m in 0..k {
+                                col_removed[m].add(out[m] * areas_m2[c]);
+                                col_added[m].add(into[m] * areas_m2[c]);
+                            }
                         }
                     }
-                    use rayon::prelude::*;
-                    let mut out = dense.clone();
+                    // 4. The surface layer moves sideways (compound-Poisson
+                    // walk, see `lateral`).
+                    let mut out = skin.clone();
                     out.par_chunks_mut(k).zip(&at).for_each(|(o, a)| {
                         let w0 = a.map_or(1.0, |a| weights.weight(a, None));
                         o.iter_mut().for_each(|v| *v *= w0);
                     });
-                    let l2s: Vec<f64> = (0..smooth.n).map(|i| smooth.value(i)).collect();
                     cascade.accumulate(
                         k,
-                        &dense,
+                        &skin,
                         &l2s,
                         |x, i| at[x].map_or(0.0, |a| weights.weight(a, Some(i))),
                         &mut out,
                     );
-                    comp.par_iter_mut().enumerate().for_each(|(c, m)| {
-                        if at[c].is_none() {
-                            return;
+                    // 5. Back into the column's top.
+                    let written: Vec<Option<Rewritten>> = cols
+                        .par_cells()
+                        .zip(crust.par_iter_mut().zip(lava_col.par_iter_mut()))
+                        .enumerate()
+                        .map(|(c, (mut col, (crust_c, lava_c)))| {
+                            at[c]?;
+                            let o = &out[c * k..(c + 1) * k];
+                            let total: f64 = o.iter().map(|v| v.max(0.0)).sum();
+                            if total <= 0.0 {
+                                return None;
+                            }
+                            let comp: Vec<f64> = o.iter().map(|v| v.max(0.0) / total).collect();
+                            let mut removed = vec![0.0; k];
+                            let got = col.replace_top(surface_l, &comp, &mut removed);
+                            let lv: f64 = (lava_member0..lava_end).map(|m| col.amount(m)).sum();
+                            *lava_c = lv;
+                            *crust_c = col.total() - lv;
+                            Some((got, comp, removed))
+                        })
+                        .collect();
+                    for (c, w) in written.into_iter().enumerate() {
+                        let Some((got, comp, removed)) = w else {
+                            continue;
+                        };
+                        for m in 0..k {
+                            col_removed[m].add(removed[m] * areas_m2[c]);
+                            col_added[m].add(got * comp[m] * areas_m2[c]);
                         }
-                        let o = &out[c * k..(c + 1) * k];
-                        let total: f64 = o.iter().map(|v| v.max(0.0)).sum();
-                        if total > 0.0 {
-                            *m = Mix::from_parts(
-                                o.iter()
-                                    .enumerate()
-                                    .map(|(id, v)| (id as u16, v.max(0.0) / total))
-                                    .filter(|x| x.1 > 1e-9),
-                            );
-                        }
-                    });
+                    }
                     mixing_epochs += 1;
                 }
                 Event::Impact(cr) => {
@@ -1988,44 +2486,72 @@ impl Process for SurfaceHistory {
                         ep.extent,
                     );
                     let shape = crater_shape(g, &mut footprint, r, cr.center, radius, &morph);
-                    let mut excavated = Mix::new();
-                    for sc in &shape {
-                        if sc.w > 0.0 {
-                            mix_add(&mut excavated, &comp[sc.cell], sc.w * areas[sc.cell]);
-                        }
-                    }
                     let Some(carved) = carve(&mut elev, areas, &shape, depth, ep.bulking) else {
                         skipped_small += 1;
                         continue; // no cell centre inside: smaller than the grid can show here
                     };
                     volume_change.add(carved.volume_change * r2);
-                    let total = excavated.total();
-                    excavated.scale(1.0 / total);
                     let centre_cell = g.locate(cr.center) as usize;
                     // Excavation cavity: a paraboloid EXCAVATION_DEPTH_RATIO ×
-                    // D_tc deep across the transient crater. It removes lava,
-                    // then crust, then mantle; the cavity's collapse lifts
+                    // D_tc deep across the transient crater. It digs the
+                    // column from the top (deposits, lava, the crust's own
+                    // layers), then the mantle; the cavity's collapse lifts
                     // what is left beneath it (and the Moho) up to the final
                     // floor. All excavated material lands as ejecta outside
-                    // the rim, thickening the column there.
+                    // the rim, thickening the column there. Its composition
+                    // is kept by normalised depth for the ejecta's provenance.
                     let d_tc = transient_diameter(cr.diameter_m, PIKE_TRANSITION_KM * 1000.0 * s);
                     let (r_tc, d_e) = (0.5 * d_tc, EXCAVATION_DEPTH_RATIO * d_tc);
                     let (mut v_crust, mut v_mantle, mut h_out) =
                         (NeumaierSum::new(), NeumaierSum::new(), NeumaierSum::new());
+                    let nb = prov.depth_bins();
+                    cavity.clear();
+                    cavity.resize(nb * members, 0.0);
+                    // Add the piece between depths a and b (m), of fractions
+                    // `f`, over area `area`, into the depth bins.
+                    let into_bins = |cavity: &mut [f64], a: f64, b: f64, f: &[f32], area: f64| {
+                        let (ja, jb) = (
+                            ((a / d_e * nb as f64) as usize).min(nb - 1),
+                            ((b / d_e * nb as f64) as usize).min(nb - 1),
+                        );
+                        for j in ja..=jb {
+                            let lo = a.max(d_e * j as f64 / nb as f64);
+                            let hi = b.min(d_e * (j + 1) as f64 / nb as f64);
+                            if hi > lo {
+                                for (m, &x) in f.iter().enumerate() {
+                                    cavity[j * members + m] += (hi - lo) * area * x as f64;
+                                }
+                            }
+                        }
+                    };
                     for sc in &shape {
                         let c = sc.cell;
                         let rq = sc.q * radius / r_tc;
                         if rq < 1.0 {
                             let z = d_e * (1.0 - rq * rq);
-                            let from_lava = z.min(lava_col[c]);
-                            if from_lava > 0.0 {
-                                lava_mass[c] *= 1.0 - from_lava / lava_col[c];
+                            let area = areas_m2[c];
+                            let lava_before = lava_col[c];
+                            let mut lava_dug = 0.0;
+                            let dug = cols.remove_top(c, z, |a, b, f| {
+                                into_bins(&mut cavity, a, b, f, area);
+                                for (r, &x) in col_removed.iter_mut().zip(f) {
+                                    r.add((b - a) * x as f64 * area);
+                                }
+                                lava_dug += (b - a)
+                                    * f[lava_member0..lava_end]
+                                        .iter()
+                                        .map(|&x| x as f64)
+                                        .sum::<f64>();
+                            });
+                            if z > dug {
+                                into_bins(&mut cavity, dug, z, &mantle_unit, area);
                             }
-                            let from_crust = (z - from_lava).min(crust[c]);
-                            lava_col[c] -= from_lava;
-                            crust[c] -= from_crust;
-                            v_crust.add((from_lava + from_crust) * areas_m2[c]);
-                            v_mantle.add((z - from_lava - from_crust) * areas_m2[c]);
+                            if lava_dug > 0.0 && lava_before > 0.0 {
+                                lava_mass[c] *= (1.0 - lava_dug / lava_before).max(0.0);
+                            }
+                            sync_column!(c);
+                            v_crust.add(dug * area);
+                            v_mantle.add((z - dug) * area);
                         }
                         if sc.q > 1.0 {
                             h_out.add(sc.h * areas_m2[c]);
@@ -2034,7 +2560,7 @@ impl Process for SurfaceHistory {
                     // Crust flows back over the centre during collapse, in hot targets.
                     let mut crater_cap = 0.0;
                     if ip.on() && d_km / s >= ip.min_diameter_km {
-                        let te = lith.elastic_thickness(cr.age_s);
+                        let te = lith.elastic_thickness_at(cr.age_s, te_now, body_age);
                         basin_te = (basin_te.0.min(te), basin_te.1.max(te));
                         let cap = ip.cap_fraction(te);
                         if cap > 0.0 {
@@ -2053,6 +2579,8 @@ impl Process for SurfaceHistory {
                                 }
                             }
                             if ha > 0.0 {
+                                before.clear();
+                                before.extend(inflow_cells.iter().map(|x| (x.cell, crust[x.cell])));
                                 let moved = relax::collapse_inflow(
                                     &inflow_cells,
                                     &areas_m2,
@@ -2061,6 +2589,7 @@ impl Process for SurfaceHistory {
                                     cap,
                                     ip.max_source_fraction,
                                 );
+                                reconcile_bottom!(&before);
                                 if moved > 0.0 {
                                     crater_cap = cap;
                                     inflow_count += 1;
@@ -2070,29 +2599,133 @@ impl Process for SurfaceHistory {
                             }
                         }
                     }
-                    let v_ejecta = v_crust.value() + v_mantle.value();
+                    let v_dug = v_crust.value() + v_mantle.value();
+                    // The floor's surface layer is cavity material (breccia
+                    // and melt), `surface_layer_m` thick in proportion to how
+                    // much of each cell the floor covers; it is taken from
+                    // the dug volume, the rest is ejecta.
+                    let mut v_floor_want = NeumaierSum::new();
+                    for sc in &shape {
+                        if sc.q <= 1.0 && sc.w > 0.0 && surface_age[sc.cell] > cr.age_s {
+                            v_floor_want.add(sc.w * surface_l * areas_m2[sc.cell]);
+                        }
+                    }
+                    let floor_share = if v_floor_want.value() > 0.0 {
+                        (v_dug / v_floor_want.value()).min(1.0)
+                    } else {
+                        0.0
+                    };
+                    let v_ejecta = v_dug - floor_share * v_floor_want.value();
                     // Ejecta thickness per unit `h` (the (r/R)⁻³ profile).
                     let ejecta_scale = if h_out.value() > 0.0 {
                         v_ejecta / h_out.value()
                     } else {
                         0.0
                     };
-                    if ejecta_scale > 0.0 {
-                        for sc in shape.iter().filter(|sc| sc.q > 1.0) {
-                            crust[sc.cell] += ejecta_scale * sc.h;
-                        }
-                    } else {
+                    if ejecta_scale.is_nan() || ejecta_scale <= 0.0 {
                         ejecta_lost.add(v_ejecta);
                     }
-                    let mantle_frac = if v_ejecta > 0.0 {
-                        v_mantle.value() / v_ejecta
+                    let mantle_frac = if v_dug > 0.0 {
+                        v_mantle.value() / v_dug
                     } else {
                         0.0
                     };
-                    if mantle_frac > 0.0 {
-                        excavated.scale(1.0 - mantle_frac);
-                        mix_add(&mut excavated, &mantle_mix, mantle_frac);
+                    // The cavity's composition by depth bin, and the ejecta
+                    // mixture for F^(1/3) = i/PROV_NODES (F: share of the
+                    // ejecta landing farther out).
+                    let bin_vol: Vec<f64> = (0..nb)
+                        .map(|j| cavity[j * members..(j + 1) * members].iter().sum())
+                        .collect();
+                    let mean: Vec<f64> = (0..members)
+                        .map(|m| (0..nb).map(|j| cavity[j * members + m]).sum())
+                        .collect();
+                    let cavity_mix = to_minerals(&mean);
+                    for (e, &x) in ej_excavated.iter_mut().zip(&mean) {
+                        e.add(x);
                     }
+                    node_vecs.clear();
+                    if cavity_mix.is_some() {
+                        // A bin the grid missed takes the nearest one above it
+                        // (or below, at the top).
+                        let bin_comp: Vec<Vec<f64>> = (0..nb)
+                            .map(|j| {
+                                let i = (0..=j)
+                                    .rev()
+                                    .find(|&i| bin_vol[i] > 0.0)
+                                    .or_else(|| (j..nb).find(|&i| bin_vol[i] > 0.0))
+                                    .expect("a non-empty bin");
+                                cavity[i * members..(i + 1) * members]
+                                    .iter()
+                                    .map(|v| v / bin_vol[i])
+                                    .collect()
+                            })
+                            .collect();
+                        let total: f64 = mean.iter().sum();
+                        for i in 0..=PROV_NODES {
+                            let v: Vec<f64> = if z_model {
+                                let f = (i as f64 / PROV_NODES as f64).powi(3);
+                                prov.weights(f, &mut depth_w);
+                                (0..members)
+                                    .map(|m| {
+                                        (0..nb).map(|j| depth_w[j] * bin_comp[j][m]).sum::<f64>()
+                                    })
+                                    .collect()
+                            } else {
+                                mean.iter().map(|x| x / total).collect()
+                            };
+                            node_vecs.push(v);
+                        }
+                    }
+                    // Without a cell inside the transient crater, the
+                    // surface layer it lands on is all there is to go by.
+                    let excavated: Vec<f64> = if cavity_mix.is_some() {
+                        let t: f64 = mean.iter().sum();
+                        mean.iter().map(|x| x / t).collect()
+                    } else {
+                        let mut acc = vec![0.0; members];
+                        let mut sv = vec![0.0; members];
+                        for sc in &shape {
+                            if sc.w > 0.0 && surface_of(&cols, sc.cell, &mut sv) {
+                                for (a, x) in acc.iter_mut().zip(&sv) {
+                                    *a += x * sc.w * areas[sc.cell];
+                                }
+                            }
+                        }
+                        let t: f64 = acc.iter().sum();
+                        if t > 0.0 {
+                            acc.iter_mut().for_each(|x| *x /= t);
+                        }
+                        acc
+                    };
+                    let node_at = |f: f64| -> (usize, f64) {
+                        let x = f.clamp(0.0, 1.0).cbrt() * PROV_NODES as f64;
+                        let i = (x as usize).min(PROV_NODES - 1);
+                        (i, x - i as f64)
+                    };
+
+                    // F at each blanket cell, from the deposit actually laid
+                    // down (sc.h is the r⁻³ profile on the sphere).
+                    f_of.clear();
+                    f_of.resize(shape.len(), 0.0);
+                    {
+                        let mut order: Vec<usize> = (0..shape.len())
+                            .filter(|&k| shape[k].q > 1.0 && shape[k].h > 0.0)
+                            .collect();
+                        order.sort_by(|&a, &b| shape[b].q.total_cmp(&shape[a].q).then(a.cmp(&b)));
+                        let total = h_out.value();
+                        let mut beyond = 0.0;
+                        for k in order {
+                            let m = shape[k].h * areas_m2[shape[k].cell];
+                            f_of[k] = if total > 0.0 {
+                                (beyond + 0.5 * m) / total
+                            } else {
+                                0.0
+                            };
+                            beyond += m;
+                        }
+                    }
+                    // Distal ejecta: the shallowest (F = 0).
+                    let distal_vec: Vec<f64> = node_vecs.first().unwrap_or(&excavated).clone();
                     // Azimuthal half-width of a cell seen from the crater centre.
                     let cell_half_angle = |q: f64| {
                         0.5 * spacing
@@ -2185,34 +2818,102 @@ impl Process for SurfaceHistory {
                             1.0 + clump_weight(q) * (cc - 1.0)
                         }
                     };
+                    // Local ground taken into a deposit: Oberbeck's μ·t, but no
+                    // deeper than the largest secondary craters there dig
+                    // (Singer et al. 2020 size, `secondary_depth_ratio`).
+                    let local_ratio = |q: f64, t: f64| {
+                        let cap = secondaries.crater_depth_m(det::ln(q.max(1e-12)) + ln_km);
+                        mix_ratio(q).min(cap / t.max(1e-300))
+                    };
+                    // Clumps thicken and thin the blanket beyond its
+                    // continuous part; rescaled so it still holds the ejecta.
+                    conc_of.clear();
+                    conc_of.extend(shape.iter().map(|sc| {
+                        if sc.q > 1.0 {
+                            concentration(pos[sc.cell], sc.q)
+                        } else {
+                            1.0
+                        }
+                    }));
+                    let conc_norm = {
+                        let (mut a, mut b) = (NeumaierSum::new(), NeumaierSum::new());
+                        for (sc, &cc) in shape.iter().zip(&conc_of) {
+                            if sc.q > 1.0 {
+                                a.add(sc.h * areas_m2[sc.cell]);
+                                b.add(sc.h * cc * areas_m2[sc.cell]);
+                            }
+                        }
+                        if b.value() > 0.0 {
+                            a.value() / b.value()
+                        } else {
+                            1.0
+                        }
+                    };
                     // Blanket (and interior) cells.
-                    for sc in &shape {
+                    for (k, sc) in shape.iter().enumerate() {
                         let c = sc.cell;
-                        if surface_age[c] <= cr.age_s {
-                            continue; // this surface formed after the impact
+                        // Ground whose surface formed after the impact
+                        // carries none of it (erased with that surface).
+                        let young = surface_age[c] <= cr.age_s;
+                        if sc.q > 1.0 && ejecta_scale > 0.0 && !node_vecs.is_empty() {
+                            // Primary ejecta from its depth of origin plus
+                            // the local ground it churns, as one new layer.
+                            let t = ejecta_scale * sc.h * conc_of[k] * conc_norm;
+                            if t > 0.0 {
+                                let (i, w) = node_at(f_of[k]);
+                                primary.clear();
+                                primary.extend((0..members).map(|m| {
+                                    (1.0 - w) * node_vecs[i][m] + w * node_vecs[i + 1][m]
+                                }));
+                                if young {
+                                    for (e, x) in ej_erased.iter_mut().zip(&primary) {
+                                        e.add(t * x * areas_m2[c]);
+                                    }
+                                } else {
+                                    let dig = local_ratio(sc.q, t) * t;
+                                    local.iter_mut().for_each(|x| *x = 0.0);
+                                    let got = cols.remove_top(c, dig, |a, b, f| {
+                                        for (l, &x) in local.iter_mut().zip(f) {
+                                            *l += (b - a) * x as f64;
+                                        }
+                                    });
+                                    for (r, &x) in col_removed.iter_mut().zip(&local) {
+                                        r.add(x * areas_m2[c]);
+                                    }
+                                    local[mantle_member] += dig - got;
+                                    deposit.clear();
+                                    deposit.extend((0..members).map(|m| t * primary[m] + local[m]));
+                                    cols.push_top(c, t + dig, &deposit);
+                                    for m in 0..members {
+                                        col_added[m].add(deposit[m] * areas_m2[c]);
+                                        ej_deposited[m].add(t * primary[m] * areas_m2[c]);
+                                    }
+                                    sync_column!(c);
+                                }
+                            }
+                        } else if sc.q <= 1.0 && sc.w > 0.0 && floor_share > 0.0 && !young {
+                            let t = sc.w * surface_l * floor_share;
+                            cols.push_top(c, t, &excavated);
+                            for (m, x) in excavated.iter().enumerate() {
+                                col_added[m].add(t * x * areas_m2[c]);
+                                ej_deposited[m].add(t * x * areas_m2[c]);
+                            }
+                            sync_column!(c);
+                        }
+                        if young {
+                            continue;
                         }
                         if sc.q <= 0.9 {
                             age[c] = age[c].min(cr.age_s);
                             exposure[c] = bins.single(cr.age_s);
                         }
-                        // Interior: excavated material. Outside: primary
-                        // ejecta (continuous, then clumped) mixed with local
-                        // ground; `disturbed` is the thickness churned.
-                        let (phi, disturbed) = if sc.q <= 1.0 {
-                            (sc.w, f64::INFINITY)
+                        // `disturbed`: the thickness churned (exposure).
+                        let disturbed = if sc.q <= 1.0 {
+                            f64::INFINITY
                         } else {
-                            let t =
-                                ejecta_scale / (sc.q * sc.q * sc.q) * concentration(pos[c], sc.q);
-                            let mu = mix_ratio(sc.q);
-                            let disturbed = t * (1.0 + mu);
-                            (
-                                ((disturbed / p.surface_layer_m).min(1.0) / (1.0 + mu)).max(sc.w),
-                                disturbed,
-                            )
+                            let t = ejecta_scale / (sc.q * sc.q * sc.q) * conc_of[k];
+                            t * (1.0 + mix_ratio(sc.q))
                         };
-                        if phi > 0.0 {
-                            blend(&mut comp[c], &excavated, phi);
-                        }
                         // Everything churned is fresh, local material too.
                         let fresh = if sc.q <= 1.0 {
                             1.0
@@ -2287,40 +2988,97 @@ impl Process for SurfaceHistory {
                         ray_hits.sort_unstable_by_key(|h| h.0);
                         ray_cells += ray_hits.len() as u64;
                         let fresh_mix = bins.single(cr.age_s);
-                        let apply = |c: usize, q: f64, comp_c: &mut Mix, exposure_c: &mut Mix| {
+                        // Each hit: the distal deposit and the local ground
+                        // it churns go on the column as one layer (as in the
+                        // blanket); exposure renews. `acc`: volumes removed,
+                        // added and distal, per end-member.
+                        let apply = |c: usize,
+                                     q: f64,
+                                     col: &mut column::Cell,
+                                     exposure_c: &mut Mix,
+                                     acc: &mut [f64],
+                                     scratch: &mut [f64]| {
                             if surface_age[c] <= cr.age_s {
                                 return;
                             }
-                            let conc = concentration(pos[c], q);
-                            let mu = mix_ratio(q);
-                            let disturbed = ejecta_scale / (q * q * q) * conc * (1.0 + mu);
-                            let phi = (disturbed / p.surface_layer_m).min(1.0) / (1.0 + mu);
-                            if phi > 0.0 {
-                                blend(comp_c, &excavated, phi);
+                            let t = ejecta_scale / (q * q * q) * concentration(pos[c], q);
+                            renew(exposure_c, &fresh_mix, renewal(q, t * (1.0 + mix_ratio(q))));
+                            if t.is_nan() || t <= 0.0 {
+                                return;
                             }
-                            renew(exposure_c, &fresh_mix, renewal(q, disturbed));
+                            let a = areas_m2[c];
+                            let dig = local_ratio(q, t) * t;
+                            scratch.iter_mut().for_each(|x| *x = 0.0);
+                            let got = col.remove_top(dig, |z0, z1, f| {
+                                for (l, &x) in scratch.iter_mut().zip(f) {
+                                    *l += (z1 - z0) * x as f64;
+                                }
+                            });
+                            for m in 0..members {
+                                acc[m] += scratch[m] * a;
+                            }
+                            scratch[mantle_member] += dig - got;
+                            for m in 0..members {
+                                scratch[m] += t * distal_vec[m];
+                                acc[members + m] += scratch[m] * a;
+                                acc[2 * members + m] += t * distal_vec[m] * a;
+                            }
+                            col.push_top(t + dig, scratch);
                         };
                         // Each cell is updated from its own state only, so
                         // splitting the cells among threads changes nothing.
                         const CHUNK: usize = 2048;
+                        let mut ray_acc = vec![0.0; 3 * members];
                         if ray_hits.len() >= 8 * CHUNK {
                             use rayon::prelude::*;
                             let hits = &ray_hits;
-                            comp.par_chunks_mut(CHUNK)
+                            let parts: Vec<Vec<f64>> = cols
+                                .par_chunks(CHUNK)
                                 .zip(exposure.par_chunks_mut(CHUNK))
-                                .enumerate()
-                                .for_each(|(k, (cc, ee))| {
-                                    let lo = k * CHUNK;
-                                    let hi = lo + cc.len();
-                                    let i0 = hits.partition_point(|h| h.0 < lo);
-                                    for &(c, q) in hits[i0..].iter().take_while(|h| h.0 < hi) {
-                                        apply(c, q, &mut cc[c - lo], &mut ee[c - lo]);
+                                .map(|(mut ch, ee)| {
+                                    let range = ch.range();
+                                    let mut acc = vec![0.0; 3 * members];
+                                    let mut scratch = vec![0.0; members];
+                                    let i0 = hits.partition_point(|h| h.0 < range.start);
+                                    for &(c, q) in hits[i0..].iter().take_while(|h| h.0 < range.end)
+                                    {
+                                        apply(
+                                            c,
+                                            q,
+                                            &mut ch.cell(c),
+                                            &mut ee[c - range.start],
+                                            &mut acc,
+                                            &mut scratch,
+                                        );
                                     }
-                                });
-                        } else {
-                            for &(c, q) in &ray_hits {
-                                apply(c, q, &mut comp[c], &mut exposure[c]);
+                                    acc
+                                })
+                                .collect();
+                            for part in parts {
+                                for (a, x) in ray_acc.iter_mut().zip(&part) {
+                                    *a += x;
+                                }
                             }
+                        } else {
+                            let mut scratch = vec![0.0; members];
+                            for &(c, q) in &ray_hits {
+                                apply(
+                                    c,
+                                    q,
+                                    &mut cols.cell(c),
+                                    &mut exposure[c],
+                                    &mut ray_acc,
+                                    &mut scratch,
+                                );
+                            }
+                        }
+                        for m in 0..members {
+                            col_removed[m].add(ray_acc[m]);
+                            col_added[m].add(ray_acc[members + m]);
+                            ej_distal[m].add(ray_acc[2 * members + m]);
+                        }
+                        for &(c, _) in &ray_hits {
+                            sync_column!(c);
                         }
                     }
                     rim_ratio.push(carved.rim / pike_rim);
@@ -2328,7 +3086,7 @@ impl Process for SurfaceHistory {
                     // thickness at the basin's age.
                     let mut relaxed_fraction = 0.0;
                     if rp.on() && d_km / s >= rp.min_diameter_km {
-                        let te = lith.elastic_thickness(cr.age_s);
+                        let te = lith.elastic_thickness_at(cr.age_s, te_now, body_age);
                         basin_te = (basin_te.0.min(te), basin_te.1.max(te));
                         relaxed_fraction = rp.fraction(te);
                         if relaxed_fraction > 0.0 {
@@ -2342,6 +3100,8 @@ impl Process for SurfaceHistory {
                                     q: pos[c].angle_to(cr.center) * r / radius,
                                 });
                             }
+                            before.clear();
+                            before.extend(relax_region.iter().map(|x| (x.cell, crust[x.cell])));
                             let out = relax::relax_basin(
                                 &relax_region,
                                 &areas_m2,
@@ -2353,6 +3113,7 @@ impl Process for SurfaceHistory {
                                 relaxed_fraction,
                                 &mut relax_uplift,
                             );
+                            reconcile_bottom!(&before);
                             relaxed.push((relaxed_fraction, out.ratio_before, out.ratio_after));
                         }
                     }
@@ -2380,28 +3141,29 @@ impl Process for SurfaceHistory {
         let mut field = CompositionField::new(n, p.slots, legend);
         let mut dropped_area = NeumaierSum::new();
         let mut worst_dropped: f64 = 0.0;
-        for c in 0..n {
-            let mut parts: Vec<(u16, f64)> = comp[c].iter().filter(|(_, v)| *v > 0.0).collect();
+        let mut sv = vec![0.0; members];
+        for (c, &area) in areas.iter().enumerate() {
+            // An empty column leaves the substrate at the surface.
+            let mix = if surface_of(&cols, c, &mut sv) {
+                to_minerals(&sv)
+            } else {
+                None
+            }
+            .unwrap_or_else(|| member_mixes[mantle_member].clone());
+            let mut parts: Vec<(u16, f64)> = mix.iter().filter(|(_, v)| *v > 0.0).collect();
             parts.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
             let total: f64 = parts.iter().map(|x| x.1).sum();
             parts.iter_mut().for_each(|x| x.1 /= total);
             let dropped = field.set_cell(c, &parts).map_err(|e| fail(e.to_string()))?;
             worst_dropped = worst_dropped.max(dropped);
-            dropped_area.add(dropped * areas[c]);
+            dropped_area.add(dropped * area);
         }
         let total_area = crate::math::stable_sum(areas.iter().copied());
 
         // Ejecta of unresolved craters: N1(t)·∫ (π/8)·depth·D² dN over 10 m … d_min.
-        let integral_km = {
-            let mut acc = NeumaierSum::new();
-            for b in &small {
-                acc.add(b.per_n1_km2 * b.ejecta_km3);
-            }
-            acc.value() // km³ per km² per unit N1, i.e. km
-        };
         let unresolved: Vec<f64> = age
             .iter()
-            .map(|&t| cp.flux_scale * n1(t.min(t_gen) / GYR) * integral_km * 1000.0)
+            .map(|&t| cp.flux_scale * n1(t.min(t_gen) / GYR) * unresolved_per_n1_m)
             .collect();
 
         let col = |i: usize| catalogue.iter().map(|row| row[i]).collect::<Vec<f64>>();
@@ -2577,6 +3339,49 @@ impl Process for SurfaceHistory {
             "composition_dropped_area_mean": dropped_area.value() / total_area,
             "materials_present": used_labels.len(),
         });
+        let layer_counts: Vec<usize> = (0..n).map(|c| cols.layers(c)).collect();
+        let col_final = column_volume(&cols);
+        let column_budget: serde_json::Map<String, serde_json::Value> = (0..members)
+            .map(|m| {
+                let (a, rm) = (col_added[m].value(), col_removed[m].value());
+                (
+                    member_labels[m].clone(),
+                    serde_json::json!({
+                        "initial_m3": col_initial[m],
+                        "added_m3": a,
+                        "removed_m3": rm,
+                        "final_m3": col_final[m],
+                        "unaccounted_m3": col_final[m] - (col_initial[m] + a - rm),
+                    }),
+                )
+            })
+            .collect();
+        let ejecta_budget: serde_json::Map<String, serde_json::Value> = (0..members)
+            .map(|m| {
+                (
+                    member_labels[m].clone(),
+                    serde_json::json!({
+                        "excavated_m3": ej_excavated[m].value(),
+                        "deposited_m3": ej_deposited[m].value(),
+                        "erased_m3": ej_erased[m].value(),
+                        "distal_m3": ej_distal[m].value(),
+                    }),
+                )
+            })
+            .collect();
+        let column_info = serde_json::json!({
+            "column_members": member_labels,
+            "column_layers": p.column_layers,
+            "column_layers_full_fraction": layer_counts.iter().filter(|&&l| l >= p.column_layers).count() as f64 / n as f64,
+            "column_layers_mean": layer_counts.iter().sum::<usize>() as f64 / n as f64,
+            "ejecta_provenance": p.ejecta_provenance,
+            "column_budget": column_budget,
+            "ejecta_budget": ejecta_budget,
+            "mantle_in_column_area_mean_m": (0..n).map(|c| cols.amount(c, mantle_member) * areas[c]).sum::<f64>() / total_area,
+        });
+        if let (Some(dst), serde_json::Value::Object(src)) = (info.as_object_mut(), column_info) {
+            dst.extend(src);
+        }
         if let (Some(dst), serde_json::Value::Object(src)) = (info.as_object_mut(), basin_info) {
             dst.extend(src);
         }
@@ -2589,6 +3394,13 @@ impl Process for SurfaceHistory {
                         lateral_mixing.as_ref().map(|m| m.0.total_rate()),
                     "lateral_replacements_beyond_cell_per_n1":
                         lateral_mixing.as_ref().map(|m| m.0.rate_beyond(mix_spacing)),
+                    "depth_supply_per_n1": depth_supply.as_ref().map(|d| d.0.rate_per_n1.iter().sum::<f64>()),
+                    "overturn_dug_per_n1_m": depth_supply.as_ref().map(|d| d.0.dug_per_n1_m.clone()),
+                    "overturn_volume_m3": overturn_m3.value(),
+                    "overturn_landing_rms_m": landing_rms_m,
+                    "overturn_substrate_exchange_m3": overturn_substrate_m3.value(),
+                    "depth_supply_edges_m": depth_supply.as_ref().map(|d| d.0.edges_m.clone()),
+                    "depth_supply_rate_per_n1": depth_supply.as_ref().map(|d| d.0.rate_per_n1.clone()),
                 })
                 .as_object()
                 .expect("object")

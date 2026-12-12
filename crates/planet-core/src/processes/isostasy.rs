@@ -63,7 +63,7 @@ const INPUTS: [&str; 10] = [
     "surface_temperature",
     "mantle_temperature",
 ];
-const OUTPUTS: [&str; 2] = ["elevation_dry", "isostasy_info"];
+const OUTPUTS: [&str; 3] = ["elevation_dry", "elastic_thickness", "isostasy_info"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -248,6 +248,12 @@ impl Process for Isostasy {
                 "Solid-surface elevation without water loading (area mean 0)",
             ),
             FieldSpec::new(
+                self.names.get("elastic_thickness"),
+                FieldKind::Global,
+                Unit::meter(),
+                "Present-day elastic thickness of the lithosphere",
+            ),
+            FieldSpec::new(
                 self.names.get("isostasy_info"),
                 FieldKind::Global,
                 Unit::dimensionless(),
@@ -348,6 +354,7 @@ impl Process for Isostasy {
         });
         Ok(vec![
             FieldData::Scalar(e),
+            FieldData::Global(GlobalValue::Number(te)),
             FieldData::Global(GlobalValue::Record(info)),
         ])
     }

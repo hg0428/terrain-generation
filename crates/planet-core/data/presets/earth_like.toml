@@ -33,3 +33,8 @@ water_gel_m = 2610.0
 surface_pressure_pa = 101325.0
 # Mean surface temperature ≈ 288 K against an equilibrium temperature ≈ 255 K.
 greenhouse_k = 33.0
+
+# Craters older than 100 Myr are dropped: a stand-in for erosion until it is
+# simulated (milestone 3), not a fit.
+[stage_params.surface_history.craters]
+retention_age_s = 3.15576e15

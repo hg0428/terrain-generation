@@ -263,9 +263,9 @@ pub struct Params {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dichotomy: Option<f64>,
     /// Width of the dichotomy boundary (in units of the unit-sphere coordinate
-    /// along the dichotomy axis; 2 spans pole to pole). Default 0.12 for a
-    /// stagnant lid (a Mars-like sharp boundary) and 0.6 for an inactive body
-    /// (a broad Moon-like near/far-side asymmetry).
+    /// along the dichotomy axis; 2 spans pole to pole). Default: drawn from
+    /// the seed in 0.12 (a sharp boundary, like Mars's) to 0.6 (a broad
+    /// asymmetry, like the Moon's near and far sides); the presets set those.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dichotomy_width: Option<f64>,
     /// Area fraction of a terrane enriched in heat-producing (incompatible)
@@ -1417,12 +1417,12 @@ impl Tectonics {
     fn dichotomy(
         &self,
         ctx: &ProcessContext,
-        default_width: f64,
     ) -> (f64, Vec3, f64, Box<dyn Fn(Vec3) -> f64 + Sync + '_>) {
         let mut rng = SplitMix64::new(derive_seed(ctx.seed, "dichotomy"));
         let axis = rng.unit_vector();
         let offset = rng.range_f64(-0.3, 0.3);
         let drawn = rng.range_f64(0.15, 0.45);
+        let drawn_width = rng.range_f64(0.12, 0.6);
         let amp = self.p.dichotomy.unwrap_or(drawn);
         let warp = Fbm3::new(
             derive_seed(ctx.seed, "dichotomy-warp"),
@@ -1434,7 +1434,7 @@ impl Tectonics {
             },
         );
         let rough = self.p.boundary_roughness;
-        let width = self.p.dichotomy_width.unwrap_or(default_width);
+        let width = self.p.dichotomy_width.unwrap_or(drawn_width);
         (
             amp,
             axis,
@@ -1545,8 +1545,7 @@ impl Tectonics {
             }
             "stagnant_lid" | "inactive" => {
                 let stagnant = regime == "stagnant_lid";
-                let (amp, axis, offset, pattern) =
-                    self.dichotomy(ctx, if stagnant { 0.12 } else { 0.6 });
+                let (amp, axis, offset, pattern) = self.dichotomy(ctx);
                 let (h0, rho, ctype) = if stagnant {
                     (
                         p.lid_crust_thickness_m,

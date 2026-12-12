@@ -137,6 +137,22 @@ minerals = { anorthite = 0.7553, enstatite = 0.0561, forsterite = 0.0444, ferros
 notes = "Bulk composition: Korotev et al. 2003 (GCA 67, 4895), Table 5, 'Surface' estimate from feldspathic lunar meteorites: FeO 4.4, TiO2 0.22, Al2O3 28.2, MgO 5.4, CaO 16.3 wt%, Mg' 69; about 79 mass% plagioclase (An 94-97). The mineral split is a CIPW-style norm of that composition computed for this database (not from a paper): plagioclase 78.3, low-Ca pyroxene 8.9, high-Ca pyroxene 4.5, olivine 7.3, ilmenite 0.4, chromite 0.1, orthoclase 0.2 wt%; Fe/Mg split with Mg' 69 in every mafic phase (an assumption; the olivine is more magnesian, Fo>80). About 10% of surface Fe is meteoritic metal, put in silicates here. Porosity as for lunar_anorthosite (GRAIL, Wieczorek et al. 2013)."
 
 [[material]]
+id = "lunar_upper_crust"
+name = "Lunar upper crust (anorthositic, primary)"
+class = "igneous_plutonic"
+porosity = 0.12
+minerals = { anorthite = 0.8158, albite = 0.032, enstatite = 0.0439, forsterite = 0.0425, fayalite = 0.0361, ferrosilite = 0.0297 }
+notes = "Upper layer of the two-layer crust of Wieczorek & Zuber 2001 (GRL 28, 4023), Table 2: 88 ± 4 vol% plagioclase, Al2O3 29-32 wt%, density 2855 ± 35 kg/m3, from central-peak rock types and their depths of origin. Their mineral assumptions (Sect. 3): plagioclase An96; mafics equal parts olivine (Mg# 0.63) and orthopyroxene (Mg# 0.66). Volume to mass with this database's mineral densities gives Al2O3 30.5, FeO 4.2, MgO 4.2, CaO 16.4 wt% and grain density 2829 kg/m3. This is the crust before impact mixing, not the regolith average (see lunar_feldspathic_highlands). Porosity as for lunar_anorthosite (GRAIL)."
+
+[[material]]
+id = "lunar_lower_crust"
+name = "Lunar lower crust (noritic)"
+class = "igneous_plutonic"
+porosity = 0.12
+minerals = { anorthite = 0.7017, albite = 0.0276, enstatite = 0.0781, forsterite = 0.0755, fayalite = 0.0643, ferrosilite = 0.0528 }
+notes = "Lower layer (average, not the 'most-mafic' subset) of Wieczorek & Zuber 2001 (GRL 28, 4023), Table 2: 78 ± 6 vol% plagioclase, Al2O3 24-29 wt%, density 2938 ± 49 kg/m3; based on only ~17 central peaks, which the authors call not robust. Same mineral assumptions as lunar_upper_crust (An96; olivine Mg# 0.63 and orthopyroxene Mg# 0.66 in equal parts), although the paper describes the lower crust as noritic (low-Ca pyroxene) rather than troctolitic; the olivine share is their assumption, kept for consistency. Gives Al2O3 26.3, FeO 7.4, MgO 7.5 wt% and grain density 2915 kg/m3. Whether the crust is two distinct layers or zoned with depth is not settled (Wieczorek et al. 2006, RiMG 60, sect. 2.8; Cahill et al. 2009 find no steady trend with depth)."
+
+[[material]]
 id = "mare_basalt_high_ti"
 name = "Mare basalt, high-Ti"
 class = "igneous_volcanic"
