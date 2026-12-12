@@ -24,6 +24,7 @@ pub mod isostasy;
 pub mod lithology;
 pub mod ocean;
 pub mod optics;
+pub mod plate_history;
 pub mod regime;
 pub mod surface_history;
 pub mod tectonics;
