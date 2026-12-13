@@ -19,8 +19,9 @@ Every body runs the same stages. Each process adapts its behaviour to the regime
 | 5 | `lithology` | `core.crust_lithology` | `bedrock_material` and `bedrock_minerals` (renamed from its `surface_*` outputs); whole-crust composition per crust type. |
 | 6 | `surface_history` | `core.surface_history` | Impacts (simple craters to multi-ring basins) and flood volcanism in time order: `elevation_resurfaced`; `lava_thickness`; `lava_load_subsidence`; `basin_relaxation_uplift` (zero unless relaxation is on); `crust_thickness_resurfaced`; final `surface_material` and `surface_minerals`; `surface_age_resurfaced`; `surface_exposure_ages` (area fraction per age bin); `unresolved_ejecta_thickness`; crater and eruption catalogues. |
 | 7 | `space_weathering` | `core.space_weathering` | `optical_maturity` (OMAT) and reflectance at 415, 750 and 950 nm. Lunar-calibrated; marked not valid on bodies with an atmosphere. |
-| 8 | `ocean` | `core.ocean` | Sea level from the water inventory, with water loading; final `elevation` above the datum; `water_depth`. Reads `elevation_resurfaced` (by rename). |
-| 9 | `budget` | `core.crust_budget` | Crust and mantle element masses. Conservation: silicate = crust + mantle for every element. |
+| 8 | `landscape` | `core.landscape` | Milestone 3: river erosion and deposition, marine sediment and rebound where liquid water is stable; otherwise a pass-through. See [milestone3.md](milestone3.md). |
+| 9 | `ocean` | `core.ocean` | Sea level from the water inventory, with water loading; final `elevation` above the datum; `water_depth`. Reads `elevation_eroded` (by rename). |
+| 10 | `budget` | `core.crust_budget` | Crust and mantle element masses. Conservation: silicate = crust + mantle for every element. |
 
 A stage's parameters can be changed without listing the whole pipeline:
 
@@ -450,15 +451,7 @@ Notes on the table:
 - **Optics:** Lucey's calibration and the 670 Myr maturation time are lunar; maturation should scale at least with stellar flux.
 - **Tectonics and isostasy constants are Earth's** (GDH1 plate base temperature 1723 K, which ignores the regime's mantle temperature; 7 km oceanic crust; 70 km maximum crust; trench and outer rise sizes), and stagnant-lid provinces and shields are Mars-sized with hard-coded ages; the regime's Urey ratio is fitted to Earth. None scale with gravity or heat flow yet.
 
-**Earth hypsometry.** Continents stand about 1 km too high and land covers ~36% rather than 29%. The continent-to-old-ocean offset matches Airy isostasy to ~0.1 km, so the likely cause is missing material, not wrong buoyancy:
-
-- no sediment fill in ocean basins (which raises sea level);
-- no sediment wedges on margins;
-- the shelves are too narrow.
-
-Erosion and deposition (milestone 3) should move this. If they do not, the crust density and thickness defaults are the next suspects.
-
-The reference expectation (land mode 0–1 km, land fraction 0.25–0.33) is kept as an ignored test, `earth_hypsometry_reference`, so the gap stays visible: run it with `cargo test -p planet-core --test presets -- --ignored`.
+**Earth hypsometry.** Superseded by milestone 3: with the plate history (denudation and shelf fill) and landscape evolution, land covers 27–30% with the land mode at 0–1 km, and `earth_hypsometry_reference` now runs (level 7). Land still stands too high on average; see [milestone3.md](milestone3.md#open-problems).
 
 **Transforms below the grid.** Transform faults are narrower than a cell at level 7, so the `transform_fault` setting barely appears.
 

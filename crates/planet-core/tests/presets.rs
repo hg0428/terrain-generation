@@ -74,9 +74,11 @@ fn range(x: &[f64]) -> (f64, f64) {
         })
 }
 
+// Earth-like checks run at level 7 (about 55 km): level 6 cells (110 km) are
+// wider than continental slopes, which then smear into the 0–1 km depth band.
 #[test]
 fn earth_like() {
-    let w = generate("earth-like", 6);
+    let w = generate("earth-like", 7);
     assert_eq!(text(&w, "tectonic_regime"), "mobile_lid");
     let cmf = number(&w, "core_mass_fraction");
     assert!(
@@ -86,8 +88,56 @@ fn earth_like() {
     let ocean = record(&w, "ocean_info");
     assert_eq!(ocean["has_ocean"], true);
     let land = ocean["land_fraction"].as_f64().unwrap();
-    // Earth 0.29. The model runs high (no sediments, narrow shelves): see docs.
+    // Earth 0.29; across seeds 1–5 the model gives about 0.32–0.36.
     assert!((0.2..0.45).contains(&land), "land fraction {land}");
+    // Collisional thickening over the history, as a share of the final
+    // continental volume: about 0.77 for this seed (1.18 before new
+    // subduction zones were routed around continents). The bound is
+    // chosen; Earth's is roughly 0.3 (milestone3.md, open problem 1).
+    let budget = &record(&w, "tectonics_info")["history"]["budget"];
+    let share = budget["collision_transfer_m3"].as_f64().unwrap()
+        / budget["final_continental_m3"].as_f64().unwrap();
+    assert!(
+        share < 0.9,
+        "collisional transfer {share} × continental volume"
+    );
+    // Continents break along weak lithosphere (sutures, young belts,
+    // stretched crust), not across cratons: the mean lithosphere thickness
+    // on rift paths is well below that of the rifted continents (about 0.57
+    // for this seed, 0.57–0.69 over seeds 1–5; 1 would be a random path).
+    // The bound is chosen.
+    let litho = |k: &str| budget[k].as_f64().unwrap();
+    let path = litho("rift_path_lithosphere_sum_m") / litho("rift_path_continental_cells");
+    let cont = litho("rift_continent_lithosphere_sr_m") / litho("rift_continent_area_sr");
+    assert!(
+        path < 0.8 * cont,
+        "rift paths {path} m against continents {cont} m"
+    );
+    // Sea-level trace: each step's change by cause accounts for the whole
+    // change from the previous step.
+    let track = record(&w, "tectonics_info")["history"]["sea_track"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(
+        track.len() > 10,
+        "sea-level trace has {} samples",
+        track.len()
+    );
+    for k in 1..track.len() {
+        let sea = |i: usize| track[i]["sea_level_dry_m"].as_f64().unwrap();
+        let parts: f64 = track[k]["change"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_f64().unwrap())
+            .sum();
+        assert!(
+            (sea(k) - sea(k - 1) - parts).abs() < 1e-6,
+            "step {k}: sea-level change {} m, causes {parts} m",
+            sea(k) - sea(k - 1)
+        );
+    }
     let depth = ocean["mean_ocean_depth_m"].as_f64().unwrap();
     assert!(
         (3000.0..4800.0).contains(&depth),
@@ -582,13 +632,12 @@ fn stable_across_resolution() {
     assert_eq!(plates(&e5), plates(&e6), "plate count");
 }
 
-/// Earth's own hypsometry. Known to fail: the model's continents stand about
-/// 1 km high (land mode +1 to +2 km, land ~36%) until sediment fills the ocean
-/// basins (milestone 3). See docs/milestone2.md, "Open problems".
+/// Earth's own hypsometry: land mode in the lowest kilometre and a land
+/// fraction near Earth's, which plate-history denudation and landscape
+/// evolution give (land median is still above Earth's: see docs/milestone3.md).
 #[test]
-#[ignore = "known gap: continents ~1 km high until sediment (milestone 3); see docs/milestone2.md"]
 fn earth_hypsometry_reference() {
-    let w = generate("earth-like", 6);
+    let w = generate("earth-like", 7);
     let e = scalar(&w, "elevation");
     let band = |k: i32| {
         area_fraction(&w, |c| {
@@ -609,4 +658,107 @@ fn earth_hypsometry_reference() {
         (0.25..0.33).contains(&land),
         "land fraction {land} (Earth 0.29)"
     );
+}
+
+// Starting continental thickness spread and the oceanic sediment layer of the
+// plate history (level 6: these are bookkeeping and mechanism checks).
+#[test]
+fn earth_like_history_thickness_and_ocean_sediment() {
+    let run = |overrides: &[(&str, toml::Value)]| {
+        let mut c = PlanetConfig::preset("earth-like").unwrap();
+        c.grid.level = Some(6);
+        c.grid.target_spacing_m = None;
+        let t = c.stage_params.entry("tectonics".into()).or_default();
+        for (k, v) in overrides {
+            t.insert((*k).into(), v.clone());
+        }
+        let w = World::generate(c, GenerateOptions::default()).unwrap();
+        record(&w, "tectonics_info")["history"].clone()
+    };
+    let spread = |h: &serde_json::Value, at: usize| {
+        let q = &h["sea_track"][at]["undeformed_initial_height_m"];
+        q[4].as_f64().unwrap() - q[0].as_f64().unwrap()
+    };
+    let budget = |h: &serde_json::Value, k: &str| h["budget"][k].as_f64().unwrap();
+
+    let uniform = run(&[]);
+    let varied = run(&[("continental_thickness_variation", 0.15.into())]);
+    // The spread keeps the mean: same starting continental volume.
+    let (v0, v1) = (
+        budget(&varied, "initial_continental_m3"),
+        budget(&uniform, "initial_continental_m3"),
+    );
+    assert!((v0 / v1 - 1.0).abs() < 1e-9, "starting volume {v0} vs {v1}");
+    // At 100 Myr, before the sea reaches it, the bulk of uniform starting
+    // crust is still one level (its 10th and 50th height percentiles agree;
+    // crust flowing in from thickened belts raises a top tail). Varied
+    // starting crust is not one level.
+    let at = uniform["sea_track"].as_array().unwrap().len() / 5;
+    let q = |h: &serde_json::Value, i: usize| {
+        h["sea_track"][at]["undeformed_initial_height_m"][i]
+            .as_f64()
+            .unwrap()
+    };
+    assert!(
+        (q(&uniform, 2) - q(&uniform, 0)).abs() < 1.0,
+        "uniform crust p10 {} m, p50 {} m",
+        q(&uniform, 0),
+        q(&uniform, 2)
+    );
+    assert!(
+        spread(&varied, at) > 50.0,
+        "varied spread {}",
+        spread(&varied, at)
+    );
+    assert_eq!(budget(&uniform, "ocean_sediment_deposited_m3"), 0.0);
+
+    // Oceanic sediment layer: deposited, mostly subducted, and accounted for.
+    let layer = run(&[("ocean_sediment_layer", true.into())]);
+    let dep = budget(&layer, "ocean_sediment_deposited_m3");
+    let sub = budget(&layer, "ocean_sediment_subducted_m3");
+    assert!(dep > 0.0 && sub > 0.0, "deposited {dep}, subducted {sub}");
+    let residual = dep
+        - sub
+        - budget(&layer, "ocean_sediment_absorbed_m3")
+        - budget(&layer, "ocean_sediment_eroded_m3")
+        + budget(&layer, "ocean_sediment_resampling_m3")
+        - budget(&layer, "final_ocean_sediment_m3");
+    assert!(
+        residual.abs() < 1e-9 * dep,
+        "sediment budget residual {residual} m³"
+    );
+}
+
+// Slab-driven mantle flow (slab suction): spreading slab force over
+// neighbouring plates slows the fastest plates (level 6). The mean-speed
+// check is only a sanity check (speeds are scaled to it by construction);
+// the fastest-plate check is the mechanism check.
+#[test]
+fn earth_like_history_slab_suction() {
+    let run = |suction: f64| {
+        let mut c = PlanetConfig::preset("earth-like").unwrap();
+        c.grid.level = Some(6);
+        c.grid.target_spacing_m = None;
+        let t = c.stage_params.entry("tectonics".into()).or_default();
+        t.insert("slab_suction_fraction".into(), suction.into());
+        let w = World::generate(c, GenerateOptions::default()).unwrap();
+        record(&w, "tectonics_info")["history"].clone()
+    };
+    let median = |h: &serde_json::Value, k: &str| {
+        let t = h["sea_track"].as_array().unwrap();
+        let mut v: Vec<f64> = t[t.len() / 5..]
+            .iter()
+            .map(|x| x[k].as_f64().unwrap())
+            .collect();
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let (off, on) = (run(0.0), run(0.9));
+    let target = 0.05 / (365.25 * 86400.0);
+    for h in [&off, &on] {
+        let mean = median(h, "mean_speed_m_s");
+        assert!((mean / target - 1.0).abs() < 0.1, "mean speed {mean}");
+    }
+    let (f0, f1) = (median(&off, "max_speed_m_s"), median(&on, "max_speed_m_s"));
+    assert!(f1 < 0.85 * f0, "fastest plate {f1} with suction vs {f0}");
 }

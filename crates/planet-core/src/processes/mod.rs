@@ -2,8 +2,8 @@
 //!
 //! Planet formation and structure (milestone 2): `core.differentiation`,
 //! `core.tectonic_regime`, `core.tectonics`, `core.isostasy`,
-//! `core.crust_lithology`, `core.surface_history`, `core.ocean`,
-//! `core.crust_budget`.
+//! `core.crust_lithology`, `core.surface_history`, `core.landscape`,
+//! `core.ocean`, `core.crust_budget`.
 //!
 //! Milestone 1 infrastructure processes and **placeholders** (kept for tests
 //! and experiments; no longer in the default pipeline):
@@ -21,6 +21,7 @@ pub mod differentiation;
 pub mod diffusion;
 pub mod flexure;
 pub mod isostasy;
+pub mod landscape;
 pub mod lithology;
 pub mod ocean;
 pub mod optics;
@@ -76,6 +77,12 @@ pub fn register_builtin(r: &mut ProcessRegistry) {
     r.register(ocean::TYPE_NAME, ocean::DESCRIPTION, ocean::factory)
         .expect("unique");
     r.register(
+        landscape::TYPE_NAME,
+        landscape::DESCRIPTION,
+        landscape::factory,
+    )
+    .expect("unique");
+    r.register(
         lithology::TYPE_NAME,
         lithology::DESCRIPTION,
         lithology::factory,
@@ -117,10 +124,17 @@ pub fn default_stages() -> Vec<StageConfig> {
         ),
         stage("surface_history", surface_history::TYPE_NAME, ""),
         stage("space_weathering", optics::TYPE_NAME, ""),
+        // Rivers and the sea reshape the surface where there is liquid water;
+        // elsewhere this passes it through.
+        stage(
+            "landscape",
+            landscape::TYPE_NAME,
+            "rename = { elevation_dry = \"elevation_resurfaced\" }",
+        ),
         stage(
             "ocean",
             ocean::TYPE_NAME,
-            "rename = { elevation_dry = \"elevation_resurfaced\" }",
+            "rename = { elevation_dry = \"elevation_eroded\" }",
         ),
         stage("budget", budget::TYPE_NAME, ""),
     ]

@@ -42,6 +42,10 @@
 //! topography (trenches, swells); plates, velocities and boundary types; and
 //! tables of plates and hotspots.
 
+use super::plate_history::{
+    BaseLevel, HistoryParams, HotspotParams, InitialState, PlateHistory, Plume, ProjectedCell,
+    Volcano,
+};
 use crate::config::YEAR_S;
 use crate::field::{CategoricalField, FieldData, FieldKind, FieldSpec, GlobalValue, Table};
 use crate::grid::SphereGrid;
@@ -51,7 +55,21 @@ use crate::noise::{Fbm3, FbmParams};
 use crate::process::{FieldNames, Inputs, Process, ProcessContext, ProcessError, parse_params};
 use crate::rng::{SplitMix64, derive_seed};
 use crate::units::Unit;
-use super::plate_history::{HistoryParams, InitialState, PlateHistory, ProjectedCell};
+
+/// Surface conditions from the regime stage.
+#[derive(Debug, Clone, Copy)]
+struct Surface {
+    temperature_k: f64,
+    liquid_water: bool,
+}
+
+/// What a plate history hands to the present-day model.
+struct HistoryOutput {
+    cells: Vec<ProjectedCell>,
+    omega: Vec<Vec3>,
+    volcanoes: Vec<Volcano>,
+    plumes: Vec<Plume>,
+}
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -107,8 +125,8 @@ fn setting(name: &str) -> u32 {
         .expect("known setting") as u32
 }
 
-const INPUTS: [&str; 1] = ["tectonic_regime"];
-const OUTPUTS: [&str; 16] = [
+const INPUTS: [&str; 3] = ["tectonic_regime", "surface_temperature", "liquid_water"];
+const OUTPUTS: [&str; 17] = [
     "plate_id",
     "plate_velocity",
     "boundary_type",
@@ -122,6 +140,7 @@ const OUTPUTS: [&str; 16] = [
     "dynamic_topography",
     "substrate_density",
     "enriched_terrane",
+    "recent_crust_thickening",
     "plates",
     "hotspots",
     "tectonics_info",
@@ -155,7 +174,8 @@ pub struct Params {
     /// Base frequency of the continent noise (cycles per planet radius).
     #[serde(default = "d_cont_freq")]
     pub continent_frequency: f64,
-    /// Area-weighted mean plate speed (m/s). Default 5 cm/yr.
+    /// Area-weighted mean plate speed (m/s), approached over
+    /// `plate_motion_time_s` as the plate configuration changes. Default 5 cm/yr.
     #[serde(default = "d_speed")]
     pub mean_plate_speed_m_s: f64,
     /// Speed of a fully continental plate relative to an oceanic one.
@@ -205,6 +225,16 @@ pub struct Params {
     /// fraction of the convergence unaccounted for in today's crust.
     #[serde(default = "d_col_frac")]
     pub collision_thickening_fraction: f64,
+    /// With a history: share of the continental crust underthrust in a
+    /// collision that is added to the overriding plate; the rest sinks into
+    /// the mantle. (Erosion and lateral flow are modelled separately in the
+    /// history, unlike `collision_thickening_fraction`'s.) Default 0.5: mass
+    /// balance of the India–Asia collision leaves about half of the
+    /// converged continental crust unaccounted for at the surface after
+    /// thickening, lateral escape and erosion (Ingalls et al. 2016; 40–50%
+    /// in Replumaz et al. 2010). One collision's value, used for all.
+    #[serde(default = "d_col_retained")]
+    pub collision_retained_fraction: f64,
     /// Arc distance from the trench on the overriding plate.
     #[serde(default = "d_arc_d")]
     pub arc_distance_m: f64,
@@ -241,7 +271,9 @@ pub struct Params {
     /// `plates`: plates move through time (see `plate_history.rs`); plate
     /// layout, continents, ocean ages and collisional thickening come from
     /// that history. `snapshot`: one instant with random Euler poles; those
-    /// come from noise, ridge distance and `deformation_duration_s`.
+    /// come from noise, ridge distance and `deformation_duration_s` (faster,
+    /// but without denudation, shelves or a plate history). Default
+    /// `plates`.
     #[serde(default = "d_history")]
     pub history: String,
     /// Length of the plate history (s). Long enough for the starting layout
@@ -254,6 +286,90 @@ pub struct Params {
     /// length, so every output resolution shows the same history.
     #[serde(default = "d_hist_spacing")]
     pub history_spacing_m: f64,
+    /// Resistance to plate motion along plate boundaries (transform
+    /// friction, coupling to neighbouring plates), as the ratio of
+    /// resistance per unit boundary length to basal drag per unit area (m).
+    /// The two are equal for a round plate of radius twice this. Without
+    /// it, driving forces on the boundary grow with a plate's perimeter
+    /// and resistance only with its area, so small plates move without
+    /// bound. Forsyth & Uyeda (1975) found plate speeds unrelated to plate
+    /// area, which needs boundary resistance comparable to basal drag for
+    /// plates of typical size. Default 1500 km, chosen (not derived): equal
+    /// resistance at a radius of 3000 km, about Earth's mean plate size.
+    #[serde(default = "d_edge_drag")]
+    pub plate_edge_drag_length_m: f64,
+    /// With a history: share of the slab force that drives mantle flow
+    /// (which drags the bases of all nearby plates toward the trench)
+    /// instead of pulling the attached plate directly. Sinking slabs are
+    /// sinks of a smooth flow along the base of the lithosphere (a screened
+    /// Poisson solve, so the return upwelling is spread out and mass is
+    /// conserved); each plate's base is coupled to it like basal drag
+    /// (more strongly under continents, as in `continental_speed_factor`),
+    /// and the flow's total pull equals this share of the slab force. A
+    /// stand-in for slab suction: neighbouring plates over the same flow
+    /// move together. 0 (default) turns it off.
+    #[serde(default)]
+    pub slab_suction_fraction: f64,
+    /// Reach of that flow as a fraction of the planet radius (its screening
+    /// length), about the depth of the mantle a sinking slab drives flow
+    /// through. Default 0.45 is Earth's mantle depth over its radius, an
+    /// Earth-derived value: it should come from the body's own core size,
+    /// which this stage does not receive yet (milestone3.md, open problem
+    /// 5). Used only when `slab_suction_fraction` > 0.
+    #[serde(default = "d_mantle_flow_length")]
+    pub mantle_flow_length: f64,
+    /// Typical size of the terranes the initial continents are assembled
+    /// from (m). Continents are mosaics of cratons and younger crustal
+    /// provinces joined along suture belts (`collision_width_m` wide),
+    /// whose lithosphere is thinner and weaker. A labelled stand-in for the
+    /// assembly history before the plate history starts: terranes are
+    /// warped Voronoi cells, and each suture's age is drawn at random below
+    /// the age of the crust it joins. It also sets how far a rift may stray
+    /// from a smooth curve to follow weak lithosphere (enough to get around
+    /// one such block). Default 1500 km, chosen (not derived): Earth's
+    /// cratons and provinces are about 500–3000 km across.
+    #[serde(default = "d_terrane_size")]
+    pub terrane_size_m: f64,
+    /// Continental lithosphere thickness at a tectono-thermal age of zero
+    /// (m), and its growth with tectono-thermal age (m/s): the statistical
+    /// relation of Artemieva's global continental model TC1, z ≈ 93.6 km +
+    /// 0.04 km/Myr · t (Artemieva 2006, as given in her EGU 2014 abstract).
+    /// Tectono-thermal age is the time since the crust formed or was last
+    /// thickened, stretched or intruded by an arc. Lithosphere thinned by
+    /// stretching regrows by conduction (2.32√(κt)) up to this. Lithosphere
+    /// thickness sets where continents break (`rift_interval_s`).
+    #[serde(default = "d_litho_base")]
+    pub lithosphere_base_thickness_m: f64,
+    /// With a history: spread of the starting continental crust thickness,
+    /// as a standard deviation relative to `continental_crust_thickness_m`
+    /// (whose area-weighted mean is kept exactly). A smooth random field with
+    /// features about `terrane_size_m` across, clipped at ±3 standard
+    /// deviations: a stand-in for the thickness differences continents
+    /// inherit from before the history. Measured continental crust has a
+    /// standard deviation of 6.2 km about a 41 km mean (Mooney's
+    /// compilation; 8.5 km about 39 km in Christensen & Mooney 1995), but
+    /// that includes orogens and rifts, which the history makes itself.
+    /// Default 0 (uniform): on an Earth-like planet over seeds 1–5, 0.15
+    /// brings land fraction from 0.32–0.36 to 0.27–0.35 but halves the land
+    /// far from the sea (it drowns the thin parts) and widens the shallow
+    /// shelf band, so it is not used by default.
+    #[serde(default = "d_thick_var")]
+    pub continental_thickness_variation: f64,
+    /// With a history and a sea: sediment filled onto oceanic crust stays a
+    /// separate layer on that crust, carried with it and subducted with it,
+    /// instead of turning the cell into continental crust. Default false:
+    /// on an Earth-like planet 90–94% of the layer is subducted (2.7–4.9
+    /// km³/yr against about 1–1.5 km³/yr estimated for Earth, von Huene &
+    /// Scholl 1991), and continental volume falls 15–32% over 500 Myr.
+    #[serde(default)]
+    pub ocean_sediment_layer: bool,
+    /// Bulk density of that sediment layer (kg/m³). Default 2400, chosen: a
+    /// common modelling value for a compacted, water-saturated column
+    /// (shallow marine sediment is 1700–1950).
+    #[serde(default = "d_sediment_rho")]
+    pub sediment_density_kg_m3: f64,
+    #[serde(default = "d_litho_rate")]
+    pub lithosphere_thickening_rate_m_s: f64,
     /// Time over which a plate's motion relaxes toward its driven motion (s).
     /// Default 40 Myr, chosen (not derived): Earth's plate motions reorganise
     /// on timescales of tens of Myr.
@@ -263,8 +379,8 @@ pub struct Params {
     #[serde(default = "d_motion_noise")]
     pub plate_motion_noise: f64,
     /// Mean time before a plate carrying the mean continental area per plate
-    /// rifts (s); larger continents rift sooner (rate ∝ area²). Default
-    /// 150 Myr, chosen (not derived).
+    /// rifts (s); the rate is proportional to continental area. Default
+    /// 300 Myr, chosen (not derived).
     #[serde(default = "d_rift_interval")]
     pub rift_interval_s: f64,
     /// Smallest continent (share of the surface) on a plate that can rift.
@@ -283,17 +399,100 @@ pub struct Params {
     /// India–Asia (well over 1000 km) is an extreme case.
     #[serde(default = "d_lock")]
     pub collision_lock_shortening_m: f64,
-    /// e-folding time of crustal thickening above the reference continental
-    /// thickness (s): a stand-in for erosional unroofing until landscape
-    /// evolution co-evolves with the history. Denudation rises roughly
-    /// linearly with relief (Ahnert 1970), so excess thickness decays
-    /// roughly exponentially. Default 60 Myr, chosen (not derived).
-    #[serde(default = "d_orogen_decay")]
-    pub orogen_decay_time_s: f64,
-    /// Coastline detail below the history's spacing: amplitude of noise added
-    /// to the smoothed continental indicator before thresholding at 0.5.
+    /// With a history and a sea: ground at `denudation_reference_height_m`
+    /// above sea level loses that height of rock in this time (s); the rate
+    /// scales with height to the power `denudation_exponent`. Default
+    /// 40 Myr, chosen (not derived): with the default exponent, today's
+    /// sediment delivery to the oceans, about 7×10⁹ m³/yr of rock (Milliman
+    /// & Farnsworth 2011), over Earth's land gives about 30 Myr, raised by
+    /// glaciation and land use; long-term rates are lower.
+    #[serde(default = "d_denudation")]
+    pub denudation_time_s: f64,
+    /// Reference height for `denudation_time_s` (m). Default 1 km.
+    #[serde(default = "d_denudation_ref")]
+    pub denudation_reference_height_m: f64,
+    /// Exponent of denudation rate on height above sea level. Default 2,
+    /// fitted to the range of measured rates: a few m/Myr on low-relief
+    /// cratons (Portenga & Bierman 2011) to about 1 km/Myr in the highest
+    /// ranges (Montgomery & Brandon 2002); with the default time and
+    /// reference height it gives about 2 m/Myr at 300 m and 600 m/Myr at
+    /// 5 km. 1 is linear.
+    #[serde(default = "d_denudation_exp")]
+    pub denudation_exponent: f64,
+    /// With a history and a sea: denudation stops this long before the end
+    /// of the history (s), leaving that stretch to `core.landscape`, which
+    /// resolves river erosion over it; set it to that stage's `duration_s`
+    /// (0 if the pipeline has no landscape stage), or erosion is counted
+    /// twice. Default 30 Myr, the landscape stage's default duration. It is
+    /// an approximation (operator splitting): tectonics over the stretch
+    /// runs without erosion, and the landscape stage then erodes without
+    /// tectonics.
+    #[serde(default = "d_handoff")]
+    pub denudation_handoff_s: f64,
+    /// With a history and a sea: depth below sea level to which sediment
+    /// fills the margins (m). Default 130 m, chosen: about the mean depth of
+    /// the shelf break (Shepard 1963).
+    #[serde(default = "d_shelf_depth")]
+    pub shelf_depth_m: f64,
+    /// With a history: width of the continental slope over which continental
+    /// crust thins to oceanic at the continent–ocean boundary (m). The
+    /// history builds shelves itself, so this replaces
+    /// `continental_margin_width_m`. Default 60 km, chosen: a 4 km drop at
+    /// slopes of about 4° (Kennett 1982).
+    #[serde(default = "d_slope_width")]
+    pub continental_slope_width_m: f64,
+    /// Time for crust at `max_crust_thickness_m` to spread over
+    /// `collision_width_m` (s): the diffusivity of lower-crustal flow in the
+    /// history at the maximum thickness. It falls with the cube of the
+    /// excess over `continental_crust_thickness_m` and is zero below it
+    /// (channel flow in hot, thickened crust; Bird 1991). Default 20 Myr,
+    /// chosen (not derived). 0 disables flow.
+    #[serde(default = "d_spreading_time")]
+    pub orogen_spreading_time_s: f64,
+    /// With a history: oceanic crust thickened by arc magmatism to this
+    /// becomes continental (m). Default 20 km, chosen (not derived): within
+    /// the thickness of intra-oceanic arc crust (about 20 km for Izu–Bonin,
+    /// Suyehiro et al. 1996, to 35 km for mature arcs).
+    #[serde(default = "d_arc_cont")]
+    pub arc_continental_thickness_m: f64,
+    /// With a history: crust removed from the overriding margin of a
+    /// subduction zone by subduction erosion and sediment subduction, as a
+    /// fraction of `arc_magmatic_rate_m2_s`. Default 0.93: Scholl & von
+    /// Huene (2009) estimate global recycling of about 2.5 km³/yr against
+    /// arc additions of about 2.7 km³/yr at the same subduction zones.
+    #[serde(default = "d_recycling")]
+    pub subduction_recycling_fraction: f64,
+    /// With a history: mean spacing of arc volcanoes (m). Default 60 km,
+    /// chosen (not derived); arc volcano spacing is typically tens of km.
+    #[serde(default = "d_volc_spacing")]
+    pub arc_volcano_spacing_m: f64,
+    /// With a history: relief of a typical active arc volcano above its base
+    /// (m), before elastic support. Default 2.5 km, chosen (not derived).
+    #[serde(default = "d_volc_height")]
+    pub arc_volcano_height_m: f64,
+    /// With a history: radius (Gaussian σ) of an arc volcano (m). Default 12 km.
+    #[serde(default = "d_volc_radius")]
+    pub arc_volcano_radius_m: f64,
+    /// With a history: e-folding time over which an arc volcano is eroded
+    /// after the arc stops (s). Default 10 Myr, chosen (not derived).
+    #[serde(default = "d_volc_erosion")]
+    pub arc_volcano_erosion_time_s: f64,
+    /// With a history: coastline detail. Amplitude, in internal grid
+    /// spacings, of the fBm (Hurst exponent `coast_hurst`) that displaces
+    /// the signed distance to the history's continent–ocean boundary when
+    /// it is projected onto the output grid, so the boundary has detail
+    /// below the history's spacing. The shoreline itself also comes from
+    /// landscape evolution.
     #[serde(default = "d_coast_detail")]
     pub coast_detail: f64,
+    /// With a history: Hurst exponent H of the coastline displacement; the
+    /// coastline's fractal dimension is 2 − H below the history's spacing.
+    /// Default 0.6, chosen (not derived): measured coastline dimensions are
+    /// about 1.25 (west coast of Britain) to 1.5 (Norway) (Mandelbrot 1967;
+    /// Feder 1988), and topography spectra give H of about 0.5–0.8
+    /// (Turcotte 1997).
+    #[serde(default = "d_coast_hurst")]
+    pub coast_hurst: f64,
     /// Upper limit on the number of plates (rifting and subduction initiation
     /// stop adding plates beyond it).
     #[serde(default = "d_max_plates")]
@@ -310,6 +509,11 @@ pub struct Params {
     pub hotspot_volcano_crust_m: f64,
     #[serde(default = "d_hs_r")]
     pub hotspot_volcano_radius_m: f64,
+    /// With a history: mean time since a present plume started (s); plume
+    /// starts are exponentially distributed. Default 100 Myr, chosen (not
+    /// derived): the oldest hotspot tracks on Earth are of order 100 Myr.
+    #[serde(default = "d_hs_plume_age")]
+    pub hotspot_plume_age_s: f64,
     #[serde(default = "d_hs_swell")]
     pub hotspot_swell_m: f64,
     #[serde(default = "d_hs_swell_r")]
@@ -491,7 +695,7 @@ fn d_trough_w() -> f64 {
     20.0 * KM
 }
 fn d_history() -> String {
-    "snapshot".into()
+    "plates".into()
 }
 fn d_hist_duration() -> f64 {
     500.0 * MYR
@@ -502,6 +706,27 @@ fn d_hist_step() -> f64 {
 fn d_hist_spacing() -> f64 {
     120.0 * KM
 }
+fn d_edge_drag() -> f64 {
+    1500.0e3
+}
+fn d_mantle_flow_length() -> f64 {
+    0.45
+}
+fn d_terrane_size() -> f64 {
+    1500.0e3
+}
+fn d_litho_base() -> f64 {
+    93.6e3
+}
+fn d_thick_var() -> f64 {
+    0.0
+}
+fn d_sediment_rho() -> f64 {
+    2400.0
+}
+fn d_litho_rate() -> f64 {
+    40.0 / MYR
+}
 fn d_motion_time() -> f64 {
     40.0 * MYR
 }
@@ -509,7 +734,7 @@ fn d_motion_noise() -> f64 {
     0.5
 }
 fn d_rift_interval() -> f64 {
-    150.0 * MYR
+    300.0 * MYR
 }
 fn d_rift_min() -> f64 {
     0.03
@@ -523,8 +748,50 @@ fn d_init_speed() -> f64 {
 fn d_lock() -> f64 {
     400.0 * KM
 }
-fn d_orogen_decay() -> f64 {
-    60.0 * MYR
+fn d_denudation() -> f64 {
+    40.0 * MYR
+}
+fn d_denudation_ref() -> f64 {
+    1000.0
+}
+fn d_denudation_exp() -> f64 {
+    2.0
+}
+fn d_col_retained() -> f64 {
+    1.0
+}
+fn d_handoff() -> f64 {
+    30.0 * MYR
+}
+fn d_shelf_depth() -> f64 {
+    130.0
+}
+fn d_slope_width() -> f64 {
+    60.0 * KM
+}
+fn d_spreading_time() -> f64 {
+    20.0 * MYR
+}
+fn d_recycling() -> f64 {
+    2.5 / 2.7
+}
+fn d_arc_cont() -> f64 {
+    20.0 * KM
+}
+fn d_volc_spacing() -> f64 {
+    60.0 * KM
+}
+fn d_volc_height() -> f64 {
+    2500.0
+}
+fn d_volc_radius() -> f64 {
+    12.0 * KM
+}
+fn d_volc_erosion() -> f64 {
+    10.0 * MYR
+}
+fn d_coast_hurst() -> f64 {
+    0.6
 }
 fn d_coast_detail() -> f64 {
     0.6
@@ -546,6 +813,9 @@ fn d_hs_h() -> f64 {
 }
 fn d_hs_r() -> f64 {
     45.0 * KM
+}
+fn d_hs_plume_age() -> f64 {
+    100.0 * MYR
 }
 fn d_hs_swell() -> f64 {
     700.0
@@ -635,6 +905,7 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
         ("rift_width_m", p.rift_width_m),
         ("transform_width_m", p.transform_width_m),
         ("hotspot_volcano_interval_s", p.hotspot_volcano_interval_s),
+        ("hotspot_plume_age_s", p.hotspot_plume_age_s),
         ("hotspot_volcano_radius_m", p.hotspot_volcano_radius_m),
         ("hotspot_swell_radius_m", p.hotspot_swell_radius_m),
         ("lid_crust_thickness_m", p.lid_crust_thickness_m),
@@ -646,6 +917,12 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
         ("history_step_s", p.history_step_s),
         ("history_spacing_m", p.history_spacing_m),
         ("plate_motion_time_s", p.plate_motion_time_s),
+        ("terrane_size_m", p.terrane_size_m),
+        ("sediment_density_kg_m3", p.sediment_density_kg_m3),
+        (
+            "lithosphere_base_thickness_m",
+            p.lithosphere_base_thickness_m,
+        ),
         ("rift_interval_s", p.rift_interval_s),
         ("rift_opening_speed_m_s", p.rift_opening_speed_m_s),
         (
@@ -653,12 +930,28 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
             p.subduction_initiation_speed_m_s,
         ),
         ("collision_lock_shortening_m", p.collision_lock_shortening_m),
-        ("orogen_decay_time_s", p.orogen_decay_time_s),
+        ("denudation_time_s", p.denudation_time_s),
+        (
+            "denudation_reference_height_m",
+            p.denudation_reference_height_m,
+        ),
+        ("denudation_exponent", p.denudation_exponent),
+        ("continental_slope_width_m", p.continental_slope_width_m),
+        ("arc_continental_thickness_m", p.arc_continental_thickness_m),
+        ("arc_volcano_spacing_m", p.arc_volcano_spacing_m),
+        ("arc_volcano_radius_m", p.arc_volcano_radius_m),
+        ("arc_volcano_erosion_time_s", p.arc_volcano_erosion_time_s),
     ];
     for (name, v) in positive {
         if !(v.is_finite() && v > 0.0) {
             return bad(format!("{name} must be positive, got {v}"));
         }
+    }
+    if !(p.denudation_handoff_s.is_finite() && p.denudation_handoff_s >= 0.0) {
+        return bad(format!(
+            "denudation_handoff_s must be ≥ 0, got {}",
+            p.denudation_handoff_s
+        ));
     }
     for (name, v) in [
         ("continental_fraction", p.continental_fraction),
@@ -669,6 +962,7 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
             "collision_thickening_fraction",
             p.collision_thickening_fraction,
         ),
+        ("collision_retained_fraction", p.collision_retained_fraction),
         ("max_rift_thinning", p.max_rift_thinning),
         ("lowland_age_fraction", p.lowland_age_fraction),
         ("ice_surface_age_fraction", p.ice_surface_age_fraction),
@@ -676,6 +970,40 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
         if !(0.0..=1.0).contains(&v) {
             return bad(format!("{name} must be within 0–1, got {v}"));
         }
+    }
+    if !(0.0..=0.3).contains(&p.continental_thickness_variation) {
+        return bad(format!(
+            "continental_thickness_variation must be within 0–0.3, got {}",
+            p.continental_thickness_variation
+        ));
+    }
+    if p.sediment_density_kg_m3 >= p.mantle_density_kg_m3 {
+        return bad("sediment_density_kg_m3 must be below mantle_density_kg_m3".into());
+    }
+    if !(p.lithosphere_thickening_rate_m_s.is_finite() && p.lithosphere_thickening_rate_m_s >= 0.0)
+    {
+        return bad(format!(
+            "lithosphere_thickening_rate_m_s must be ≥ 0, got {}",
+            p.lithosphere_thickening_rate_m_s
+        ));
+    }
+    if !(0.0..=1.0).contains(&p.slab_suction_fraction) {
+        return bad(format!(
+            "slab_suction_fraction must be in [0, 1], got {}",
+            p.slab_suction_fraction
+        ));
+    }
+    if !(p.mantle_flow_length.is_finite() && p.mantle_flow_length > 0.0) {
+        return bad(format!(
+            "mantle_flow_length must be > 0, got {}",
+            p.mantle_flow_length
+        ));
+    }
+    if !(p.plate_edge_drag_length_m.is_finite() && p.plate_edge_drag_length_m >= 0.0) {
+        return bad(format!(
+            "plate_edge_drag_length_m must be ≥ 0, got {}",
+            p.plate_edge_drag_length_m
+        ));
     }
     if !(p.crustal_flow_length_m.is_finite() && p.crustal_flow_length_m >= 0.0) {
         return bad(format!(
@@ -692,10 +1020,22 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
     if p.history_step_s > p.history_duration_s {
         return bad("history_step_s must not exceed history_duration_s".into());
     }
+    if !(p.coast_hurst > 0.0 && p.coast_hurst < 1.0) {
+        return bad(format!(
+            "coast_hurst must be in (0, 1), got {}",
+            p.coast_hurst
+        ));
+    }
     for (name, v) in [
         ("plate_motion_noise", p.plate_motion_noise),
         ("rift_min_continent_fraction", p.rift_min_continent_fraction),
         ("coast_detail", p.coast_detail),
+        ("orogen_spreading_time_s", p.orogen_spreading_time_s),
+        ("arc_volcano_height_m", p.arc_volcano_height_m),
+        (
+            "subduction_recycling_fraction",
+            p.subduction_recycling_fraction,
+        ),
     ] {
         if !(v.is_finite() && v >= 0.0) {
             return bad(format!("{name} must be ≥ 0, got {v}"));
@@ -755,6 +1095,9 @@ struct Out {
     surface_age: Vec<f64>,
     setting: Vec<u32>,
     dynamic: Vec<f64>,
+    /// Crust thickness added by tectonics over the final
+    /// `denudation_handoff_s` of a plate history (m).
+    recent_thickening: Vec<f64>,
     substrate_density: f64,
     /// Thin-crust pole of the dichotomy, if there is one.
     thin_pole: Option<Vec3>,
@@ -967,15 +1310,169 @@ impl Tectonics {
         (plate, continental)
     }
 
+    /// Suture belts of the initial continents (labelled stand-in; see
+    /// `terrane_size_m`): continental crust within half of
+    /// `collision_width_m` of a contact between two terranes gets an old
+    /// orogen age, drawn per suture as a uniform fraction of its crust age.
+    /// Returns each internal cell's orogen age (infinite outside belts).
+    /// Starting crust thickness on the history grid: oceanic crust at
+    /// `oceanic_crust_thickness_m`; continental crust around
+    /// `continental_crust_thickness_m` with relative standard deviation
+    /// `continental_thickness_variation` (see that parameter), its
+    /// area-weighted mean kept exactly.
+    fn initial_thickness(
+        &self,
+        g: &dyn SphereGrid,
+        continental: &[bool],
+        seed: u64,
+        radius_m: f64,
+    ) -> Vec<f64> {
+        let p = &self.p;
+        let h = p.continental_crust_thickness_m;
+        let mut t: Vec<f64> = continental
+            .iter()
+            .map(|&c| if c { h } else { p.oceanic_crust_thickness_m })
+            .collect();
+        let sigma = p.continental_thickness_variation;
+        if sigma <= 0.0 {
+            return t;
+        }
+        // Base wavelength twice the terrane size.
+        let noise = Fbm3::new(
+            derive_seed(seed, "initial-crust-thickness"),
+            FbmParams {
+                octaves: 4,
+                frequency: radius_m / (2.0 * p.terrane_size_m),
+                lacunarity: 2.0,
+                gain: 0.5,
+            },
+        );
+        let pos = g.positions();
+        let areas = g.areas();
+        let cont: Vec<usize> = (0..t.len()).filter(|&c| continental[c]).collect();
+        let v: Vec<f64> = cont.iter().map(|&c| noise.sample(pos[c])).collect();
+        let w = crate::math::stable_sum(cont.iter().map(|&c| areas[c]));
+        if w <= 0.0 {
+            return t;
+        }
+        let mean = crate::math::stable_sum(cont.iter().zip(&v).map(|(&c, x)| areas[c] * x)) / w;
+        let var = crate::math::stable_sum(
+            cont.iter()
+                .zip(&v)
+                .map(|(&c, x)| areas[c] * (x - mean) * (x - mean)),
+        ) / w;
+        let sd = var.sqrt();
+        if sd <= 0.0 {
+            return t;
+        }
+        for (&c, x) in cont.iter().zip(&v) {
+            let z = ((x - mean) / sd).clamp(-3.0, 3.0);
+            t[c] = h * (1.0 + sigma * z);
+        }
+        // Clipping moves the mean slightly: scale back to `h` exactly.
+        let m = crate::math::stable_sum(cont.iter().map(|&c| areas[c] * t[c])) / w;
+        for &c in &cont {
+            t[c] *= h / m;
+        }
+        t
+    }
+
+    fn terrane_sutures(
+        &self,
+        g: &dyn SphereGrid,
+        continental: &[bool],
+        age: &[f64],
+        seed: u64,
+        radius_m: f64,
+    ) -> Vec<f64> {
+        let p = &self.p;
+        let n = g.cell_count();
+        let pos = g.positions();
+        let count = ((4.0 * crate::math::PI * radius_m * radius_m)
+            / (p.terrane_size_m * p.terrane_size_m))
+            .round()
+            .max(1.0) as usize;
+        let mut rng = SplitMix64::new(derive_seed(seed, "terrane-sites"));
+        let sites: Vec<Vec3> = (0..count).map(|_| rng.unit_vector()).collect();
+        let warp = Warp::new(derive_seed(seed, "terrane-warp"), p.boundary_roughness, 1.5);
+        let terrane: Vec<u32> = pos
+            .par_iter()
+            .map(|&x| {
+                let w = warp.apply(x);
+                let mut best = (f64::INFINITY, 0u32);
+                for (i, s) in sites.iter().enumerate() {
+                    let d = w.angle_to(*s);
+                    if d < best.0 {
+                        best = (d, i as u32);
+                    }
+                }
+                best.1
+            })
+            .collect();
+        let (off, nb) = (g.neighbor_offsets(), g.neighbor_indices());
+        // Fraction of its crust age at which each suture formed.
+        let fraction = |a: u32, b: u32| -> f64 {
+            let (a, b) = (a.min(b), a.max(b));
+            SplitMix64::new(derive_seed(seed, &format!("suture-{a}-{b}"))).next_f64()
+        };
+        let mut f = vec![f64::INFINITY; n];
+        let mut front: Vec<usize> = Vec::new();
+        for c in 0..n {
+            if !continental[c] {
+                continue;
+            }
+            for &m in &nb[off[c] as usize..off[c + 1] as usize] {
+                let m = m as usize;
+                if continental[m] && terrane[m] != terrane[c] {
+                    f[c] = f[c].min(fraction(terrane[c], terrane[m]));
+                }
+            }
+            if f[c].is_finite() {
+                front.push(c);
+            }
+        }
+        let spacing = (4.0 * crate::math::PI / n as f64).sqrt() * radius_m;
+        let hops = (0.5 * p.collision_width_m / spacing).round() as usize;
+        for _ in 0..hops {
+            let mut next = Vec::new();
+            for &c in &front {
+                for &m in &nb[off[c] as usize..off[c + 1] as usize] {
+                    let m = m as usize;
+                    if continental[m] && f[m].is_infinite() {
+                        next.push(m);
+                    }
+                }
+            }
+            next.sort_unstable();
+            next.dedup();
+            for &m in &next {
+                f[m] = nb[off[m] as usize..off[m + 1] as usize]
+                    .iter()
+                    .map(|&k| f[k as usize])
+                    .fold(f64::INFINITY, f64::min);
+            }
+            front = next;
+        }
+        (0..n)
+            .map(|c| {
+                if f[c].is_finite() {
+                    f[c] * age[c]
+                } else {
+                    f64::INFINITY
+                }
+            })
+            .collect()
+    }
+
     /// Runs the plate history and projects it onto the output grid: plates,
     /// continents, per-cell history values and each plate's angular velocity.
     #[allow(clippy::type_complexity)]
     fn run_history(
         &self,
         ctx: &ProcessContext,
+        surface: Option<Surface>,
         info: &mut serde_json::Value,
-    ) -> Result<(Vec<u32>, Vec<bool>, Option<Vec<ProjectedCell>>, Option<Vec<Vec3>>), ProcessError>
-    {
+    ) -> Result<(Vec<u32>, Vec<bool>, HistoryOutput), ProcessError> {
         let p = &self.p;
         let r = ctx.radius_m();
         let seed = ctx.seed;
@@ -1036,6 +1533,8 @@ impl Tectonics {
                 }
             })
             .collect();
+        let orogen_age = self.terrane_sutures(&ig, &icont, &age, seed, r);
+        let thickness0 = self.initial_thickness(&ig, &icont, seed, r);
         let hp = HistoryParams {
             duration_s: p.history_duration_s,
             step_s: p.history_step_s,
@@ -1043,6 +1542,14 @@ impl Tectonics {
             mean_plate_speed_m_s: p.mean_plate_speed_m_s,
             continental_speed_factor: p.continental_speed_factor,
             motion_time_s: p.plate_motion_time_s,
+            edge_drag_length_m: p.plate_edge_drag_length_m,
+            slab_suction_fraction: p.slab_suction_fraction,
+            mantle_flow_length: p.mantle_flow_length,
+            lithosphere_base_m: p.lithosphere_base_thickness_m,
+            lithosphere_rate_m_s: p.lithosphere_thickening_rate_m_s,
+            oceanic_lithosphere_max_m: crate::processes::isostasy::default_plate_model().2,
+            thermal_diffusivity_m2_s: crate::processes::isostasy::default_plate_model().3,
+            rift_corridor_half_width_m: p.terrane_size_m,
             motion_noise: p.plate_motion_noise,
             rift_interval_s: p.rift_interval_s,
             rift_min_continent_fraction: p.rift_min_continent_fraction,
@@ -1055,8 +1562,46 @@ impl Tectonics {
             oceanic_thickness_m: p.oceanic_crust_thickness_m,
             continental_thickness_m: p.continental_crust_thickness_m,
             max_thickness_m: p.max_crust_thickness_m,
-            orogen_decay_time_s: p.orogen_decay_time_s,
+            collision_retained_fraction: p.collision_retained_fraction,
+            denudation_time_s: p.denudation_time_s,
+            denudation_handoff_s: p.denudation_handoff_s,
+            denudation_reference_height_m: p.denudation_reference_height_m,
+            denudation_exponent: p.denudation_exponent,
+            shelf_depth_m: p.shelf_depth_m,
+            ocean_sediment_layer: p.ocean_sediment_layer,
+            base_level: surface.and_then(|s| {
+                if !s.liquid_water || ctx.planet.hydrosphere.water_gel_m <= 0.0 {
+                    return None;
+                }
+                let (alpha, t_base, plate, kappa) =
+                    crate::processes::isostasy::default_plate_model();
+                Some(BaseLevel {
+                    mantle_density_kg_m3: p.mantle_density_kg_m3,
+                    continental_density_kg_m3: p.continental_crust_density_kg_m3,
+                    oceanic_density_kg_m3: p.oceanic_crust_density_kg_m3,
+                    sediment_density_kg_m3: p.sediment_density_kg_m3,
+                    water_density_kg_m3: p.ocean_density_kg_m3,
+                    water_gel_m: ctx.planet.hydrosphere.water_gel_m,
+                    thermal_expansion_per_k: alpha,
+                    plate_delta_t_k: (t_base - s.temperature_k).max(0.0),
+                    plate_thickness_m: plate,
+                    thermal_diffusivity_m2_s: kappa,
+                })
+            }),
+            spreading_diffusivity_m2_s: if p.orogen_spreading_time_s > 0.0 {
+                p.collision_width_m * p.collision_width_m / p.orogen_spreading_time_s
+            } else {
+                0.0
+            },
+            arc_rate_m2_s: p.arc_magmatic_rate_m2_s,
+            arc_continental_thickness_m: p.arc_continental_thickness_m,
+            recycling_rate_m2_s: p.subduction_recycling_fraction * p.arc_magmatic_rate_m2_s,
             max_plates: p.max_plates as usize,
+            hotspots: HotspotParams {
+                count: p.hotspot_count as usize,
+                interval_s: p.hotspot_volcano_interval_s,
+                lifetime_s: p.hotspot_plume_age_s,
+            },
         };
         let level = ig.level();
         let internal_cells = ig.cell_count();
@@ -1070,10 +1615,23 @@ impl Tectonics {
                 continental: icont,
                 omega,
                 age_s: age,
+                orogen_age_s: orogen_age,
+                thickness_m: thickness0,
             },
         );
         h.run();
-        let proj = h.project(ctx.grid, p.coast_detail, seed);
+        // Arc crust is a share of the column; more than the column would
+        // turn into negative crust when the arc is rebuilt below.
+        if let Some(c) = (0..internal_cells).find(|&c| {
+            let (arc, h) = (h.arc_m[c], h.thickness_m[c]);
+            arc.is_nan() || arc > h * (1.0 + 1e-9) + 1e-6
+        }) {
+            return Err(ProcessError::Failed(format!(
+                "{TYPE_NAME}: plate history left arc crust {} m in a {} m column (cell {c})",
+                h.arc_m[c], h.thickness_m[c]
+            )));
+        }
+        let proj = h.project(ctx.grid, p.coast_detail, p.coast_hurst, seed);
         let mut plate: Vec<u32> = proj.cells.iter().map(|c| c.plate).collect();
         let remap = make_plates_connected(ctx.grid, &mut plate);
         let mut omega_out = vec![Vec3::ZERO; remap.len()];
@@ -1084,10 +1642,44 @@ impl Tectonics {
         let mut events: BTreeMap<String, usize> = BTreeMap::new();
         for e in &h.events {
             *events
-                .entry(serde_json::to_value(e.kind).unwrap().as_str().unwrap().to_string())
+                .entry(
+                    serde_json::to_value(e.kind)
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                        .to_string(),
+                )
                 .or_default() += 1;
         }
         let (overlap, chance) = h.initial_overlap();
+        let origins = h.continental_origin_shares();
+        let sphere = 4.0 * crate::math::PI;
+        let submerged = h.submerged_continental().map(|(s, enc)| {
+            serde_json::json!({
+                "initial": s[0] / sphere,
+                "stretched": s[1] / sphere,
+                "margin_fill": s[2] / sphere,
+                "arc": s[3] / sphere,
+                "enclosed": enc / sphere,
+            })
+        });
+        // Arc crust of cells where arcs were active in the last 10 Myr.
+        let mut active: Vec<f64> = (0..internal_cells)
+            .filter(|&c| h.arc_age_s[c] < 10.0 * MYR)
+            .map(|c| h.arc_m[c])
+            .collect();
+        active.sort_by(f64::total_cmp);
+        let q = |f: f64| {
+            active
+                .get(((active.len() as f64 - 1.0) * f).round() as usize)
+                .copied()
+        };
+        let arc_stats = serde_json::json!({
+            "cells": active.len(),
+            "p50": q(0.5),
+            "p90": q(0.9),
+            "max": q(1.0),
+        });
         let max_ocean_age = (0..internal_cells)
             .filter(|&c| !h.continental[c])
             .map(|c| h.age_s[c])
@@ -1103,14 +1695,116 @@ impl Tectonics {
             "events": events,
             "event_log": h.events,
             "budget": h.budget,
+            "sea_track": h.sea_track,
             "continental_overlap_with_start": overlap,
+            "submerged_continental_share_of_planet": submerged,
+            "continental_area_by_origin": {
+                "initial": origins[0],
+                "stretched": origins[1],
+                "margin_fill": origins[2],
+                "arc": origins[3],
+            },
             "overlap_expected_by_chance": chance,
             "oldest_oceanic_crust_s": max_ocean_age,
+            "active_arc_crust_m": arc_stats,
+            "base_level": h.p.base_level.map(|bl| {
+                let e = h.surface(&bl);
+                let sea = h.sea_level_m.unwrap_or(f64::NAN);
+                let areas = h.grid.areas();
+                let total: f64 = areas.iter().sum();
+                let land: f64 = (0..e.len()).filter(|&c| e[c] > sea).map(|c| areas[c]).sum();
+                serde_json::json!({
+                    "sea_level_dry_m": h.sea_level_m,
+                    "internal_land_fraction": land / total,
+                })
+            }),
         });
-        Ok((plate, continental, Some(proj.cells), Some(omega_out)))
+        Ok((
+            plate,
+            continental,
+            HistoryOutput {
+                cells: proj.cells,
+                omega: omega_out,
+                volcanoes: h.volcanoes.clone(),
+                plumes: h.plumes.clone(),
+            },
+        ))
     }
 
-    fn mobile_lid(&self, ctx: &ProcessContext) -> Result<Out, ProcessError> {
+    /// Arc volcanoes for a history: separate edifices on jittered points
+    /// about `arc_volcano_spacing_m` apart, wherever arc crust sits; each
+    /// has a random size (lognormal, σ = 0.5) and is eroded with time since
+    /// its arc was last active. A volcano narrower than the grid is widened
+    /// with its volume kept. Returns crust added per output cell (m).
+    fn arc_volcanoes(
+        &self,
+        ctx: &ProcessContext,
+        hc: &[ProjectedCell],
+        arc_crust: &[f64],
+    ) -> Vec<f64> {
+        let p = &self.p;
+        let g = ctx.grid;
+        let r = ctx.radius_m();
+        let vg = PlateHistory::internal_grid(r, p.arc_volcano_spacing_m);
+        let spacing = (4.0 * crate::math::PI / vg.cell_count() as f64).sqrt(); // rad
+        let seed = derive_seed(ctx.seed, "arc-volcanoes");
+        let centers: Vec<(Vec3, f64)> = vg
+            .positions()
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| {
+                let mut rng = SplitMix64::new(seed ^ crate::rng::mix64(i as u64));
+                let t = rng.unit_vector().tangent_at(x);
+                let x = (x + t * (0.4 * spacing)).normalize();
+                (x, det::exp(0.5 * rng.gaussian()))
+            })
+            .collect();
+        let out_spacing = (4.0 * crate::math::PI / g.cell_count() as f64).sqrt() * r;
+        let sigma = p.arc_volcano_radius_m.max(0.7 * out_spacing);
+        let height = p.arc_volcano_height_m * (p.arc_volcano_radius_m / sigma).powi(2);
+        // Arc crust below this (m) carries no volcano.
+        let min_arc = 1000.0;
+        let off = vg.neighbor_offsets();
+        let nb = vg.neighbor_indices();
+        g.positions()
+            .par_iter()
+            .enumerate()
+            .map(|(c, &x)| {
+                let v0 = vg.locate(x) as usize;
+                let mut cand: Vec<usize> = vec![v0];
+                for &m in &nb[off[v0] as usize..off[v0 + 1] as usize] {
+                    cand.push(m as usize);
+                    for &k in &nb[off[m as usize] as usize..off[m as usize + 1] as usize] {
+                        cand.push(k as usize);
+                    }
+                }
+                cand.sort_unstable();
+                cand.dedup();
+                let mut best = 0.0f64;
+                for v in cand {
+                    let (xv, size) = centers[v];
+                    let d = x.angle_to(xv) * r;
+                    if d > 3.0 * sigma {
+                        continue;
+                    }
+                    let k = g.locate_from(xv, c as u32) as usize;
+                    let at = &hc[k];
+                    if arc_crust[k] < min_arc {
+                        continue;
+                    }
+                    let fresh = det::exp(-at.arc_age_s / p.arc_volcano_erosion_time_s);
+                    best = best.max(height * size * fresh * gauss(d, sigma));
+                }
+                best
+            })
+            .collect()
+    }
+
+    fn mobile_lid(
+        &self,
+        ctx: &ProcessContext,
+        surface: Option<Surface>,
+    ) -> Result<Out, ProcessError> {
         let p = &self.p;
         let g = ctx.grid;
         let n = g.cell_count();
@@ -1124,11 +1818,16 @@ impl Tectonics {
 
         let history_mode = p.history == "plates";
         let mut history_info = serde_json::Value::Null;
-        let (plate, continental, hist_cells, hist_omega) = if history_mode {
-            self.run_history(ctx, &mut history_info)?
+        let (plate, continental, hist_out) = if history_mode {
+            let (pl, co, out) = self.run_history(ctx, surface, &mut history_info)?;
+            (pl, co, Some(out))
         } else {
             let (plate, continental) = self.layout(g, seed);
-            (plate, continental, None, None)
+            (plate, continental, None)
+        };
+        let (hist_cells, hist_omega, hist_hotspots) = match hist_out {
+            Some(o) => (Some(o.cells), Some(o.omega), Some((o.volcanoes, o.plumes))),
+            None => (None, None, None),
         };
         let plate_count = plate.iter().max().map_or(0, |m| *m as usize + 1);
 
@@ -1252,18 +1951,18 @@ impl Tectonics {
                 same_plate,
             );
             (0..n)
-            .map(|c| {
-                if ridge.tag[c] == u32::MAX {
-                    return p.max_oceanic_age_s;
-                }
-                let half_rate = edges[ridge.tag[c] as usize].opening / 2.0;
-                if half_rate <= 0.0 {
-                    p.max_oceanic_age_s
-                } else {
-                    (ridge.distance_m[c] / half_rate).min(p.max_oceanic_age_s)
-                }
-            })
-            .collect()
+                .map(|c| {
+                    if ridge.tag[c] == u32::MAX {
+                        return p.max_oceanic_age_s;
+                    }
+                    let half_rate = edges[ridge.tag[c] as usize].opening / 2.0;
+                    if half_rate <= 0.0 {
+                        p.max_oceanic_age_s
+                    } else {
+                        (ridge.distance_m[c] / half_rate).min(p.max_oceanic_age_s)
+                    }
+                })
+                .collect()
         };
 
         // Ocean–ocean polarity is a property of the plate pair, not of each
@@ -1391,6 +2090,79 @@ impl Tectonics {
             },
         );
         let t_def = p.deformation_duration_s;
+        // With a history: arc crust rebuilt across active arcs. The history
+        // cannot resolve an arc's width and smears its crust over several of
+        // its cells. Here the active arc crust within `reach` of a trench is
+        // summed per overriding trench cell (each cell's nearest), divided by
+        // that cell's width to give a volume per unit trench length
+        // (averaged along the trench), and put back in a band of width `arc_width_m` at `arc_distance_m` behind
+        // the trench. Volume is kept. Arcs inactive for two
+        // `arc_volcano_erosion_time_s`, or farther from a trench, keep the
+        // history's crust.
+        let arc_crust: Option<Vec<f64>> = hist_cells.as_ref().map(|hc| {
+            let reach = p.arc_distance_m + 4.0 * p.history_spacing_m;
+            let sigma = p.arc_width_m;
+            let active = |c: usize| {
+                hc[c].arc_m > 0.0
+                    && arc.tag[c] != u32::MAX
+                    && arc.distance_m[c] < reach
+                    && hc[c].arc_age_s < 2.0 * p.arc_volcano_erosion_time_s
+            };
+            let source = |c: usize| edges[arc.tag[c] as usize].sub.unwrap().1;
+            let mut volume = vec![0.0f64; n];
+            for c in 0..n {
+                if active(c) {
+                    volume[source(c)] += hc[c].arc_m * areas[c];
+                }
+            }
+            // Along the trench: local volume over local trench length, over
+            // trench cells within `history_spacing_m` (nearest-cell regions
+            // are uneven where the trench bends).
+            let mut is_source = vec![false; n];
+            for e in &edges {
+                if let Some((_, o)) = e.sub {
+                    is_source[o] = true;
+                }
+            }
+            let per_length: Vec<f64> = (0..n)
+                .into_par_iter()
+                .map(|s| {
+                    if !is_source[s] {
+                        return 0.0;
+                    }
+                    let (mut v, mut w) = (0.0, 0.0);
+                    for k in cells_within(g, pos[s], p.history_spacing_m / r) {
+                        let k = k as usize;
+                        if is_source[k] {
+                            v += volume[k];
+                            w += areas[k].sqrt();
+                        }
+                    }
+                    // `areas` are on the unit sphere: volume in m·sr, width
+                    // in rad, so volume / width · r is in m².
+                    if w > 0.0 { v / w * r } else { 0.0 }
+                })
+                .collect();
+            (0..n)
+                .map(|c| {
+                    if arc.tag[c] == u32::MAX || arc.distance_m[c] >= reach {
+                        return hc[c].arc_m;
+                    }
+                    let rebuilt = per_length[source(c)]
+                        * gauss(arc.distance_m[c] - p.arc_distance_m, sigma)
+                        / (sigma * (2.0 * crate::math::PI).sqrt());
+                    if active(c) {
+                        rebuilt
+                    } else {
+                        hc[c].arc_m + rebuilt
+                    }
+                })
+                .collect()
+        });
+        let volcano_add: Vec<f64> = match (&hist_cells, &arc_crust) {
+            (Some(hc), Some(ac)) => self.arc_volcanoes(ctx, hc, ac),
+            _ => vec![0.0; n],
+        };
         struct Cell {
             h: f64,
             load: f64,
@@ -1410,18 +2182,37 @@ impl Tectonics {
                 let cont = continental[c];
                 let hist = hist_cells.as_ref().map(|hc| hc[c]);
                 let (mut h, rho, crust_age) = if cont {
-                    let reference = hist.map_or(p.continental_crust_thickness_m, |h| h.thickness);
+                    let reference = hist.map_or(p.continental_crust_thickness_m, |h| {
+                        h.thickness - h.arc_m + arc_crust.as_ref().map_or(0.0, |a| a[c])
+                    });
                     let full = reference * (1.0 + 0.08 * thick_noise.sample(x));
-                    let s = smoothstep(coast.distance_m[c] / p.continental_margin_width_m);
+                    // With a history the shelves are built by the history;
+                    // only the continental slope is left to taper.
+                    let width = if hist.is_some() {
+                        p.continental_slope_width_m
+                    } else {
+                        p.continental_margin_width_m
+                    };
+                    let s = smoothstep(coast.distance_m[c] / width);
                     let h = p.oceanic_crust_thickness_m + (full - p.oceanic_crust_thickness_m) * s;
                     let age = hist.and_then(|h| h.continental_age).unwrap_or_else(|| {
-                        body_age
-                            * (0.45 + 0.35 * (0.5 + 0.5 * age_noise.sample(x)).clamp(0.0, 1.0))
+                        body_age * (0.45 + 0.35 * (0.5 + 0.5 * age_noise.sample(x)).clamp(0.0, 1.0))
                     });
                     (h, p.continental_crust_density_kg_m3, age)
                 } else {
-                    let h = p.oceanic_crust_thickness_m * (1.0 + 0.05 * thick_noise.sample(x));
-                    (h, p.oceanic_crust_density_kg_m3, ocean_age[c])
+                    let reference = hist
+                        .and_then(|h| {
+                            h.oceanic_thickness
+                                .map(|t| t - h.arc_m + arc_crust.as_ref().map_or(0.0, |a| a[c]))
+                        })
+                        .unwrap_or(p.oceanic_crust_thickness_m);
+                    let h = reference * (1.0 + 0.05 * thick_noise.sample(x));
+                    // A sediment layer from the history joins the column,
+                    // with the column's density the mass-weighted mean.
+                    let sed = hist.map_or(0.0, |h| h.ocean_sediment_m);
+                    let rho = (h * p.oceanic_crust_density_kg_m3 + sed * p.sediment_density_kg_m3)
+                        / (h + sed);
+                    (h + sed, rho, ocean_age[c])
                 };
                 let mut surface_age = crust_age;
                 let mut dynamic = 0.0;
@@ -1447,6 +2238,12 @@ impl Tectonics {
                         collision_add += h0 * (p.arc_shortening_fraction * rate * t_def / 2.0) / w
                             * det::exp(-d / w);
                     }
+                }
+                // Without a history, arc magmatism accumulated over
+                // `deformation_duration_s` is a load on the plate; with one,
+                // arc crust is already in `h` and volcanoes are added below.
+                if hist.is_none() && arc.tag[c] != u32::MAX {
+                    let d = arc.distance_m[c];
                     let a = p.arc_magmatic_rate_m2_s * t_def;
                     let sigma = p.arc_width_m;
                     let peaks = (1.0 + p.arc_peak_amplitude * peak_noise.sample(x)).max(0.0);
@@ -1486,11 +2283,23 @@ impl Tectonics {
                     dynamic -=
                         p.transform_trough_m * gauss(transform.distance_m[c], p.transform_width_m);
                 }
-                h = (h0 + collision_add + arc_add) * (1.0 - rift_thin);
+                let volcano = volcano_add[c];
+                if volcano > 300.0 {
+                    surface_age = surface_age.min(hist.map_or(0.0, |h| h.arc_age_s));
+                }
+                h = (h0 + collision_add + arc_add + volcano) * (1.0 - rift_thin);
                 // Shortening thickens the crust downward as well as upward and is
-                // compensated as it forms; arc magmatism partly loads the plate
-                // from above.
-                let load = arc_add * (1.0 - rift_thin);
+                // compensated as it forms; arc magmatism and volcanoes partly
+                // load the plate from above.
+                let load = (arc_add + volcano) * (1.0 - rift_thin);
+                // Arc crust of an active arc, for the setting.
+                let arc_add = hist.map_or(arc_add, |h| {
+                    if h.arc_age_s < 2.0 * p.arc_volcano_erosion_time_s {
+                        arc_crust.as_ref().map_or(0.0, |a| a[c])
+                    } else {
+                        0.0
+                    }
+                });
                 Cell {
                     h,
                     load,
@@ -1524,7 +2333,56 @@ impl Tectonics {
         let mut hotspot_add = vec![0.0f64; n];
         let (mut hs_lat, mut hs_lon, mut hs_plate, mut hs_len) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for _ in 0..p.hotspot_count {
+        if let Some((volcanoes, plumes)) = &hist_hotspots {
+            // Volcanoes carried by the plates through the history. Erosion
+            // and subsidence are as for the snapshot tracks below.
+            let sigma = p.hotspot_volcano_radius_m;
+            let mut chain: BTreeMap<u32, Vec<(f64, Vec3)>> = BTreeMap::new();
+            for v in volcanoes {
+                let t = v.age_s;
+                let height = p.hotspot_volcano_crust_m
+                    * v.size
+                    * (0.35 + 0.65 * det::exp(-t / (0.3 * p.hotspot_track_duration_s)));
+                for c in cells_within(g, v.position, 3.0 * sigma / r) {
+                    let c = c as usize;
+                    let d = pos[c].angle_to(v.position) * r;
+                    let add = height * gauss(d, sigma);
+                    hotspot_add[c] = hotspot_add[c].max(add);
+                    if add > 0.3 * height {
+                        surface_age[c] = surface_age[c].min(t);
+                    }
+                }
+                chain.entry(v.plume).or_default().push((t, v.position));
+            }
+            for (i, pl) in plumes.iter().enumerate() {
+                let h = pl.position;
+                let home = g.locate(h) as usize;
+                for c in cells_within(g, h, 3.0 * p.hotspot_swell_radius_m / r) {
+                    let d = pos[c as usize].angle_to(h) * r;
+                    dynamic[c as usize] += p.hotspot_swell_m
+                        * gauss(d, p.hotspot_swell_radius_m / std::f64::consts::SQRT_2);
+                }
+                let mut track = chain.remove(&(i as u32)).unwrap_or_default();
+                track.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut track_len = 0.0;
+                let mut prev = h;
+                for (_, x) in track {
+                    track_len += prev.angle_to(x) * r;
+                    prev = x;
+                }
+                let ll = h.to_lat_lon();
+                hs_lat.push(ll.lat.to_degrees());
+                hs_lon.push(ll.lon.to_degrees());
+                hs_plate.push(plate[home] as f64);
+                hs_len.push(track_len);
+            }
+        }
+        let snapshot_hotspots = if hist_hotspots.is_some() {
+            0
+        } else {
+            p.hotspot_count
+        };
+        for _ in 0..snapshot_hotspots {
             let h = rng.unit_vector();
             let home = g.locate(h) as usize;
             let pl = plate[home] as usize;
@@ -1736,6 +2594,10 @@ impl Tectonics {
             surface_age,
             setting: setting_of,
             dynamic,
+            recent_thickening: hist_cells
+                .as_ref()
+                .map(|hc| hc.iter().map(|c| c.window_change_m).collect())
+                .unwrap_or_else(|| vec![0.0; n]),
             substrate_density: p.mantle_density_kg_m3,
             thin_pole: None,
             plates,
@@ -1856,6 +2718,7 @@ impl Tectonics {
             surface_age: vec![0.0; n],
             setting: vec![0; n],
             dynamic: vec![0.0; n],
+            recent_thickening: vec![0.0; n],
             substrate_density: p.mantle_density_kg_m3,
             thin_pole: None,
             plates: Table::new(),
@@ -2032,12 +2895,26 @@ impl Process for Tectonics {
         serde_json::to_value(&self.p).expect("json")
     }
     fn inputs(&self) -> Vec<FieldSpec> {
-        vec![FieldSpec::new(
-            self.names.get("tectonic_regime"),
-            FieldKind::Global,
-            Unit::dimensionless(),
-            "",
-        )]
+        vec![
+            FieldSpec::new(
+                self.names.get("tectonic_regime"),
+                FieldKind::Global,
+                Unit::dimensionless(),
+                "",
+            ),
+            FieldSpec::new(
+                self.names.get("surface_temperature"),
+                FieldKind::Global,
+                Unit::kelvin(),
+                "",
+            ),
+            FieldSpec::new(
+                self.names.get("liquid_water"),
+                FieldKind::Global,
+                Unit::dimensionless(),
+                "",
+            ),
+        ]
     }
     fn outputs(&self) -> Vec<FieldSpec> {
         let n = |c: &str| self.names.get(c).to_string();
@@ -2105,6 +2982,11 @@ impl Process for Tectonics {
                 Unit::dimensionless(),
                 "Share of the cell in a terrane enriched in heat-producing elements (KREEP-like); 0 where there is none",
             ),
+            FieldSpec::scalar(
+                n("recent_crust_thickening"),
+                Unit::meter(),
+                "Crust thickness added by tectonics over the final stretch of a plate history left to landscape evolution (negative where stretched); 0 without one",
+            ),
             FieldSpec::new(
                 n("plates"),
                 FieldKind::Global,
@@ -2127,8 +3009,12 @@ impl Process for Tectonics {
     }
     fn run(&self, ctx: &ProcessContext, inputs: &Inputs) -> Result<Vec<FieldData>, ProcessError> {
         let regime = inputs.text(self.names.get("tectonic_regime"))?;
+        let surface = Surface {
+            temperature_k: inputs.number(self.names.get("surface_temperature"))?,
+            liquid_water: inputs.number(self.names.get("liquid_water"))? > 0.5,
+        };
         let mut out = match regime {
-            "mobile_lid" => self.mobile_lid(ctx)?,
+            "mobile_lid" => self.mobile_lid(ctx, Some(surface))?,
             other => self.single_lid(ctx, other)?,
         };
         let terrane = self.enriched_terrane(ctx, out.thin_pole);
@@ -2166,6 +3052,7 @@ impl Process for Tectonics {
             FieldData::Scalar(out.dynamic),
             FieldData::Global(GlobalValue::Number(out.substrate_density)),
             FieldData::Scalar(terrane.0),
+            FieldData::Scalar(out.recent_thickening),
             FieldData::Global(GlobalValue::Table(out.plates)),
             FieldData::Global(GlobalValue::Table(out.hotspots)),
             FieldData::Global(GlobalValue::Record(out.info)),

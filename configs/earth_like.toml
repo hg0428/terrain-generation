@@ -54,12 +54,21 @@ id = "tectonics"
 process = "core.tectonics"
 
 [stage.params]
+arc_continental_thickness_m = 20000.0
 arc_distance_m = 180000.0
 arc_magmatic_rate_m2_s = 0.000001267523512561158
 arc_peak_amplitude = 0.3
 arc_shortening_fraction = 0.25
+arc_volcano_erosion_time_s = 315576000000000.0
+arc_volcano_height_m = 2500.0
+arc_volcano_radius_m = 12000.0
+arc_volcano_spacing_m = 60000.0
 arc_width_m = 50000.0
 boundary_roughness = 0.12
+coast_detail = 0.6
+coast_hurst = 0.6
+collision_lock_shortening_m = 400000.0
+collision_retained_fraction = 1.0
 collision_thickening_fraction = 0.35
 collision_width_m = 250000.0
 continent_frequency = 1.3
@@ -67,12 +76,23 @@ continental_crust_density_kg_m3 = 2830.0
 continental_crust_thickness_m = 38000.0
 continental_fraction = 0.4
 continental_margin_width_m = 150000.0
+continental_slope_width_m = 60000.0
 continental_speed_factor = 0.4
+continental_thickness_variation = 0.0
 crustal_flow_length_m = 50000.0
 deformation_duration_s = 946728000000000.0
+denudation_exponent = 2.0
+denudation_handoff_s = 946728000000000.0
+denudation_reference_height_m = 1000.0
+denudation_time_s = 1262304000000000.0
 enriched_terrane_edge = 0.2
 enriched_terrane_fraction = 0.0
+history = "plates"
+history_duration_s = 15778800000000000.0
+history_spacing_m = 120000.0
+history_step_s = 63115200000000.0
 hotspot_count = 10
+hotspot_plume_age_s = 3155760000000000.0
 hotspot_swell_m = 700.0
 hotspot_swell_radius_m = 600000.0
 hotspot_track_duration_s = 1893456000000000.0
@@ -84,18 +104,27 @@ ice_shell_thickness_m = 20000.0
 ice_surface_age_fraction = 0.02
 lid_crust_density_kg_m3 = 2900.0
 lid_crust_thickness_m = 50000.0
+lithosphere_base_thickness_m = 93600.0
+lithosphere_thickening_rate_m_s = 0.000000000001267523512561158
 lowland_age_fraction = 0.78
 mantle_density_kg_m3 = 3330.0
+mantle_flow_length = 0.45
 max_crust_thickness_m = 70000.0
 max_oceanic_age_s = 5680368000000000.0
+max_plates = 30
 max_rift_thinning = 0.6
 mean_plate_speed_m_s = 0.0000000015844043907014477
 min_crust_thickness_m = 3000.0
 ocean_density_kg_m3 = 1000.0
+ocean_sediment_layer = false
 oceanic_crust_density_kg_m3 = 2900.0
 oceanic_crust_thickness_m = 7000.0
+orogen_spreading_time_s = 631152000000000.0
 outer_rise_m = 250.0
 plate_count = 14
+plate_edge_drag_length_m = 1500000.0
+plate_motion_noise = 0.5
+plate_motion_time_s = 1262304000000000.0
 plate_size_spread = 0.35
 primary_crust = "basaltic"
 primary_crust_density_kg_m3 = 2550.0
@@ -103,10 +132,19 @@ primary_crust_thickness_m = 40000.0
 province_radius_m = 1500000.0
 province_swell_m = 2000.0
 province_thickening = 0.6
+rift_interval_s = 9467280000000000.0
+rift_min_continent_fraction = 0.03
+rift_opening_speed_m_s = 0.0000000009506426344208685
 rift_width_m = 80000.0
+sediment_density_kg_m3 = 2400.0
+shelf_depth_m = 130.0
 shield_crust_m = 15000.0
 shield_radius_m = 120000.0
 shields_per_province = 3
+slab_suction_fraction = 0.0
+subduction_initiation_speed_m_s = 0.0000000009506426344208685
+subduction_recycling_fraction = 0.9259259259259258
+terrane_size_m = 1500000.0
 transform_ratio = 0.5
 transform_trough_m = 400.0
 transform_width_m = 20000.0
@@ -335,6 +373,32 @@ tio2_origin = [
 ]
 
 [[stage]]
+id = "landscape"
+process = "core.landscape"
+
+[stage.params]
+area_exponent = 0.5
+deep_marine_diffusivity_m2_s = 0.0000003168808781402895
+deposition_coefficient = 1.0
+deposition_iterations = 2
+duration_s = 946728000000000.0
+erodibility = 0.00000000000000633761756280579
+eustatic_amplitude_m = 0.0
+eustatic_period_s = 31557600000000.0
+hack_coefficient_m = 0.31
+hack_exponent = 0.6
+initial_roughness_m = 1.0
+marine_diffusivity_depth_m = 200.0
+marine_diffusivity_m2_s = 0.00003168808781402895
+rebound_interval_steps = 10
+time_step_s = 3155760000000.0
+water_density_kg_m3 = 1000.0
+wave_base_m = 130.0
+
+[stage.params.rename]
+elevation_dry = "elevation_resurfaced"
+
+[[stage]]
 id = "ocean"
 process = "core.ocean"
 
@@ -342,7 +406,7 @@ process = "core.ocean"
 water_density_kg_m3 = 1000.0
 
 [stage.params.rename]
-elevation_dry = "elevation_resurfaced"
+elevation_dry = "elevation_eroded"
 
 [[stage]]
 id = "budget"

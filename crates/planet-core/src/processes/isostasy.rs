@@ -159,6 +159,19 @@ pub fn factory(v: serde_json::Value) -> Result<Box<dyn Process>, ProcessError> {
     Ok(Box::new(Isostasy { p, names }))
 }
 
+/// Default Young's modulus (Pa) and Poisson's ratio of the lithosphere.
+pub fn default_elastic_moduli() -> (f64, f64) {
+    (d_young(), d_poisson())
+}
+
+/// Default plate-model parameters (GDH1, Stein & Stein 1992): thermal
+/// expansion (1/K), base temperature (K), plate thickness (m), thermal
+/// diffusivity (m²/s). For estimates made before this stage runs (the plate
+/// history's sea level); the stage's own parameters may differ.
+pub fn default_plate_model() -> (f64, f64, f64, f64) {
+    (d_alpha(), d_tbase(), d_plate(), d_kappa())
+}
+
 /// Air-loaded plate-model subsidence below the ridge crest (m) at age `t` (s).
 pub fn plate_subsidence(alpha_v: f64, delta_t: f64, plate_m: f64, kappa: f64, t: f64) -> f64 {
     let pi = crate::math::PI;

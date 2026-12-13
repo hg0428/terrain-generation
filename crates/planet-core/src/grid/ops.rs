@@ -1,5 +1,6 @@
 //! Graph algorithms on a [`SphereGrid`]: distance to the nearest source,
-//! connected regions, neighbourhoods and surface gradients. All are
+//! connected regions, neighbourhoods, surface gradients and a screened
+//! Poisson solve. All are
 //! deterministic: ties are broken by cell index, never by hash or thread order.
 
 use super::{CellId, SphereGrid};
@@ -297,6 +298,84 @@ pub fn surface_gradient(grid: &dyn SphereGrid, values: &[f64], radius_m: f64) ->
         .collect()
 }
 
+/// Solves the screened Poisson equation `(−∇² + κ²) φ = f` on the unit
+/// sphere (∇² in radians⁻², `kappa` in radians⁻¹, i.e. the planet radius
+/// over the screening length). Finite volumes: the flux between neighbours
+/// is face length over centre distance times the difference, so the matrix
+/// is symmetric positive definite and conjugate gradients (Jacobi
+/// preconditioned, serial, so the result does not depend on thread count)
+/// converge. `phi` holds the starting guess and receives the solution;
+/// iteration stops when the residual falls below `rel_tol` of the
+/// right-hand side or after `max_iter` iterations. Returns the iterations
+/// used. With `kappa` = 0 the field must integrate to zero over the sphere.
+pub fn screened_poisson(
+    grid: &dyn SphereGrid,
+    f: &[f64],
+    kappa: f64,
+    phi: &mut [f64],
+    rel_tol: f64,
+    max_iter: usize,
+) -> usize {
+    let n = grid.cell_count();
+    assert_eq!(f.len(), n);
+    assert_eq!(phi.len(), n);
+    let (off, nb) = (grid.neighbor_offsets(), grid.neighbor_indices());
+    let (faces, dist, areas) = (grid.face_lengths(), grid.center_distances(), grid.areas());
+    let k2 = kappa * kappa;
+    let apply = |x: &[f64], out: &mut [f64]| {
+        for c in 0..n {
+            let mut acc = k2 * areas[c] * x[c];
+            for k in off[c] as usize..off[c + 1] as usize {
+                acc += faces[k] / dist[k] * (x[c] - x[nb[k] as usize]);
+            }
+            out[c] = acc;
+        }
+    };
+    let diag: Vec<f64> = (0..n)
+        .map(|c| {
+            k2 * areas[c]
+                + (off[c] as usize..off[c + 1] as usize)
+                    .map(|k| faces[k] / dist[k])
+                    .sum::<f64>()
+        })
+        .collect();
+    let dot = |a: &[f64], b: &[f64]| crate::math::stable_sum(a.iter().zip(b).map(|(x, y)| x * y));
+    let b: Vec<f64> = (0..n).map(|c| areas[c] * f[c]).collect();
+    let bnorm = dot(&b, &b).sqrt();
+    if bnorm == 0.0 {
+        phi.iter_mut().for_each(|x| *x = 0.0);
+        return 0;
+    }
+    let mut r = vec![0.0; n];
+    apply(phi, &mut r);
+    for c in 0..n {
+        r[c] = b[c] - r[c];
+    }
+    let mut z: Vec<f64> = (0..n).map(|c| r[c] / diag[c]).collect();
+    let mut p = z.clone();
+    let mut ap = vec![0.0; n];
+    let mut rz = dot(&r, &z);
+    for it in 0..max_iter {
+        if dot(&r, &r).sqrt() <= rel_tol * bnorm {
+            return it;
+        }
+        apply(&p, &mut ap);
+        let alpha = rz / dot(&p, &ap);
+        for c in 0..n {
+            phi[c] += alpha * p[c];
+            r[c] -= alpha * ap[c];
+            z[c] = r[c] / diag[c];
+        }
+        let rz_new = dot(&r, &z);
+        let beta = rz_new / rz;
+        rz = rz_new;
+        for c in 0..n {
+            p[c] = z[c] + beta * p[c];
+        }
+    }
+    max_iter
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,6 +446,32 @@ mod tests {
                 (*gr - want).length() < 0.02 * 1000.0 / r,
                 "{gr:?} vs {want:?}"
             );
+        }
+    }
+
+    #[test]
+    fn screened_poisson_matches_spherical_harmonics() {
+        // On the unit sphere −∇² Y_l = l(l+1) Y_l, so for f = Y_l the
+        // solution is Y_l / (l(l+1) + κ²).
+        let g = GeodesicGrid::new(5).unwrap();
+        let kappa = 2.2;
+        for (l, y) in [
+            (1.0, Box::new(|p: Vec3| p.z) as Box<dyn Fn(Vec3) -> f64>),
+            (2.0, Box::new(|p: Vec3| 1.5 * p.z * p.z - 0.5)),
+            (3.0, Box::new(|p: Vec3| p.x * p.y * p.z)),
+        ] {
+            let f: Vec<f64> = g.positions().iter().map(|&p| y(p)).collect();
+            let mut phi = vec![0.0; f.len()];
+            let it = screened_poisson(&g, &f, kappa, &mut phi, 1e-10, 2000);
+            assert!(it < 2000);
+            let scale = 1.0 / (l * (l + 1.0) + kappa * kappa);
+            let err = phi
+                .iter()
+                .zip(&f)
+                .map(|(a, b)| (a - b * scale).abs())
+                .fold(0.0, f64::max);
+            let peak = f.iter().map(|v| v.abs()).fold(0.0, f64::max) * scale;
+            assert!(err < 0.01 * peak, "l = {l}: error {err} of {peak}");
         }
     }
 }

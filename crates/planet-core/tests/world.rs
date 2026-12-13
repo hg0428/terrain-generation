@@ -149,6 +149,7 @@ fn reuse_from_saved_world_skips_unchanged_stages() {
             "lithology",
             "surface_history",
             "space_weathering",
+            "landscape",
             "ocean",
             "budget"
         ]
@@ -169,7 +170,9 @@ fn reuse_from_saved_world_skips_unchanged_stages() {
     let hits: Vec<bool> = changed.stages.iter().map(|s| s.cache_hit).collect();
     assert_eq!(
         hits,
-        vec![true, true, true, true, true, false, false, false, true]
+        vec![
+            true, true, true, true, true, false, false, false, false, true
+        ]
     );
     assert_ne!(
         first.fields["elevation"].data_checksum,

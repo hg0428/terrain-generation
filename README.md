@@ -2,7 +2,7 @@
 
 The goal is a general-purpose engine that simulates whole planets: their shape, terrain, rocks, minerals and elements, and later tectonics, erosion, climate, the subsurface and weather. Many different consumers will build on it, including games, RL environments, robotics simulators, education tools and command-line use. The design is in [docs/approach.md](docs/approach.md).
 
-**Status: milestone 2 (planet formation, tectonics v1, surface history) is implemented but not yet committed; milestone 1 (foundation) is done.** A planet now goes from bulk composition through core formation, a tectonic regime, a crust, isostatic topography, lithology and a surface history (impacts and flood lava, in time order) to space weathering, an ocean and an element budget. Earth-, Mars- and Moon-like presets land in the right regimes and roughly the right ranges. There is no erosion, climate or sediment yet (milestones 3–4), and Earth's continents stand about 1 km too high. See [What is and isn't ready](#what-is-and-isnt-ready) and [docs/milestone2.md](docs/milestone2.md).
+**Status: milestone 2 (planet formation, tectonics, surface history) and a first part of milestone 3 (plate history, landscape evolution) are implemented; milestone 3 is not finished (see docs/milestone3.md, open problems); milestone 1 (foundation) is done.** A planet goes from bulk composition through core formation, a tectonic regime, a plate history (or a one-plate crust), isostatic topography, lithology and a surface history (impacts and flood lava, in time order) to river and marine landscape evolution, space weathering, an ocean and an element budget. Earth-like planets have cratons and continents that break along old sutures, mountain belts, drainage networks and shelves, but too much land, land interiors about two thirds of Earth's, land too high and too rough, and there is no climate yet. See [What is and isn't ready](#what-is-and-isnt-ready), [docs/milestone2.md](docs/milestone2.md) and [docs/milestone3.md](docs/milestone3.md).
 
 ## Quick start
 
@@ -157,10 +157,11 @@ UPDATE_GOLDEN=1 cargo test -p planet-core --test world golden
   - core formation with per-element partitioning and an exact element budget;
   - radiogenic heat.
 - **Tectonic regime** (mobile lid, stagnant lid, inactive, ice shell) from heat flow and water; it can be overridden.
-- **Tectonics, a snapshot:**
-  - plates, boundaries, continents, ocean crust ages;
-  - arcs, trenches, collisions, rifts, hotspots;
+- **Tectonics:**
+  - a plate history (default for mobile lids): plates move for 500 Myr on a fixed-spacing internal grid, with rifts, subduction initiation, sutures, arcs, hotspot tracks, lower-crustal flow in thickened crust, and denudation to base level that builds shelves ([docs/milestone3.md](docs/milestone3.md));
+  - or a snapshot: plates, boundaries, continents, ocean crust ages, arcs, trenches, collisions, rifts, hotspots;
   - one-plate bodies with dichotomies and volcanic provinces.
+- **Landscape evolution** (milestone 3, where liquid water is stable): stream-power erosion and deposition with depression routing, deltas and marine sediment transport, flexural rebound and tectonic uplift over the last 30 Myr; sediment volume is conserved exactly.
 - **Topography:** isostasy with plate cooling (checked against GDH1) and flexure; sea level from a water inventory.
 - **Lithology:** surface bedrock and whole-crust compositions; a crust/mantle element budget.
 - **Surface history (impacts and lava, in time order):**
@@ -194,9 +195,9 @@ UPDATE_GOLDEN=1 cargo test -p planet-core --test world golden
 
 **Not ready:**
 
-- **No erosion, sediment, climate or weather.** Landscapes are tectonic and impact relief only. Crater retention on Earth-like bodies is a 100 Myr stand-in for erosion. Erosion, climate, the subsurface, caves and weather are milestones 3–9.
+- **No climate or weather; erosion is rivers and the sea only.** Runoff is uniform, and there are no glaciers, hillslope, coastal or wind processes, or lithology-dependent erodibility. Crater retention on Earth-like bodies is a 100 Myr stand-in for erosion. Climate, the subsurface, caves and weather are milestones 4–9.
 - **Known calibration errors:**
-  - Earth-like continents stand ~1 km too high, and land covers ~36% instead of 29%;
+  - Earth-like land fraction is too high: 0.32–0.36 over seeds 1–5 against 0.277, so the preset test `earth_hypsometry_reference` fails on seed 1 (0.357 against its 0.25–0.33 window). Continental crust has broad interiors (cratons; rifts follow weak belts), but land interiors are about two thirds of Earth's (share of land over 600 km from the sea 0.10–0.33, mean 0.24, against 0.36). The plate history makes ocean floor about twice as fast as Earth, and its fastest plates move 18–20 cm/yr typically. Land also has too much high ground (1.7–3.1× Earth's area above 3 km at the last level-8 measurement), is about 2× rougher than Earth cell to cell, and has too-gentle slopes and too-smooth coasts (see [docs/milestone3.md](docs/milestone3.md#open-problems));
   - Mars lacks a Tharsis-scale rise;
   - maria cover 13% of the surface rather than 16–17%; their ~2 km mean thickness sits between published GRAIL-era estimates (0.74 km; ≥1.5 km), and basin-centre fill matches;
   - basins over 1200 km keep little crust at the centre (South Pole–Aitken keeps ~40%); crust inflow during collapse is modelled but, like relaxation, needs a hot early lithosphere that the default history lacks;
@@ -211,6 +212,7 @@ UPDATE_GOLDEN=1 cargo test -p planet-core --test world golden
   - flood lava's look depends mostly on an assumed magma density and an unsourced batch size: with dike-sized batches it lace-fills small craters or spreads over the whole thin-crust side. An enriched (KREEP-like) terrane, finite-volume flows, dike vents and magma density computed from the lava's composition (validated against lunar glass sink/float experiments) exist as options. With the computed density the hydrostatic head is positive almost everywhere, so it no longer selects eruption sites: a dike penetration criterion and thermal evolution are missing. Eruption timing and elastic thickness are prescribed lunar tables (the rate table puts half the lava after 3.0 Ga, which is wrong), so the Moon's near/far mare contrast and age pattern are not reproduced. See the gap list in [docs/milestone2.md](docs/milestone2.md#open-problems).
 - **Performance:**
   - the surface-history stage is mostly serial (Moon: ~20 s at level 8, ~68 s at level 9);
+  - Earth-like takes ~110 s at level 8, ~60 s of it in the mostly serial landscape stage;
   - a level-9 run peaks at ~2.5–3.5 GB RSS.
 - **Regional and local detail.** There is no regional refinement and no `WorldQuery` region API yet: the only resolution is the global grid.
 - **Not built:** the C ABI crate, the viewer app, a cube-sphere grid, and GPU execution.
