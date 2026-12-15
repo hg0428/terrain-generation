@@ -469,6 +469,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "planet-world"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "libm",
+ "planet-core",
+ "png",
+ "rayon",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

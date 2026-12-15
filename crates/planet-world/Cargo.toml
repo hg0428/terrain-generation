@@ -1,0 +1,17 @@
+[package]
+name = "planet-world"
+description = "The world function: every quantity of a planet at any point and any footprint, read from a planet record."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+planet-core.workspace = true
+blake3.workspace = true
+libm.workspace = true
+png.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

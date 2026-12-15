@@ -14,6 +14,7 @@ Coordinate convention: planet-centred Cartesian, +z = north rotation axis,
 """
 
 from ._core import (
+    Grid,
     PlanetConfig,
     PlanetError,
     World,
@@ -21,9 +22,11 @@ from ._core import (
     grid_stats,
     presets,
     processes,
+    terrain_metrics,
 )
 
 __all__ = [
+    "Grid",
     "PlanetConfig",
     "PlanetError",
     "World",
@@ -31,4 +34,5 @@ __all__ = [
     "grid_stats",
     "presets",
     "processes",
+    "terrain_metrics",
 ]

@@ -5,13 +5,14 @@
 //! Rust). Long-running calls release the GIL.
 
 use numpy::ndarray::Array2;
-use numpy::{IntoPyArray, PyArray1, PyArray2};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1};
 use planet_core::config::PlanetConfig;
 use planet_core::export::{self, Colormap, Projection, RenderOptions, Sampling};
 use planet_core::field::{Field, FieldData, FieldSpec, GlobalValue};
 use planet_core::grid::{GeodesicGrid, SphereGrid};
 use planet_core::math::LatLon;
 use planet_core::units::Unit;
+use planet_core::validate::{self, Reference};
 use planet_core::world::{GenerateOptions, World};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyKeyError, PyValueError};
@@ -273,6 +274,16 @@ impl PyWorld {
                 d.set_item("legend", c.legend.clone())?;
                 d.set_item("slots", c.slots)?;
             }
+            FieldData::Layered(l) => {
+                d.set_item(
+                    "members",
+                    l.members
+                        .iter()
+                        .map(|m| m.label.clone())
+                        .collect::<Vec<_>>(),
+                )?;
+                d.set_item("origins", l.origins.clone())?;
+            }
             FieldData::Global(g) => {
                 d.set_item("summary", g.summary(&f.spec.unit))?;
                 if let GlobalValue::Table(t) = g {
@@ -314,7 +325,54 @@ impl PyWorld {
                     "'{name}' is a planet-wide value; use value('{name}')"
                 )));
             }
+            FieldData::Layered(_) => {
+                return Err(PyValueError::new_err(format!(
+                    "'{name}' is a layered field; use layers('{name}')"
+                )));
+            }
         })
+    }
+
+    /// A layered field as a dict of NumPy arrays and lists: `offsets`
+    /// (uint32 [N + 1]; the layers of cell c are offsets[c]:offsets[c+1],
+    /// bottom first), `thickness` (m), `formed_youngest_s` and
+    /// `formed_oldest_s` (seconds before present, NaN where not recorded),
+    /// `origin` (uint16, indexing `origins`), `fractions` (float32
+    /// [layers, members], volume fractions), `members` (list of (label,
+    /// material id)) and `origins` (list of labels).
+    fn layers<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyDict>> {
+        let f = self.get_field(name)?;
+        let l = f
+            .as_layered()
+            .ok_or_else(|| PyValueError::new_err(format!("'{name}' is not a layered field")))?;
+        let d = PyDict::new(py);
+        d.set_item("offsets", PyArray1::from_slice(py, &l.offsets))?;
+        d.set_item("thickness", PyArray1::from_slice(py, &l.thickness))?;
+        d.set_item(
+            "formed_youngest_s",
+            PyArray1::from_slice(py, &l.formed_youngest_s),
+        )?;
+        d.set_item(
+            "formed_oldest_s",
+            PyArray1::from_slice(py, &l.formed_oldest_s),
+        )?;
+        d.set_item("origin", PyArray1::from_slice(py, &l.origin))?;
+        let e = l.members.len();
+        d.set_item(
+            "fractions",
+            Array2::from_shape_vec((l.layer_count(), e), l.fractions.clone())
+                .expect("shape")
+                .into_pyarray(py),
+        )?;
+        d.set_item(
+            "members",
+            l.members
+                .iter()
+                .map(|m| (m.label.clone(), m.material.clone()))
+                .collect::<Vec<_>>(),
+        )?;
+        d.set_item("origins", l.origins.clone())?;
+        Ok(d)
     }
 
     /// A planet-wide value as Python objects: a float (number), str (text),
@@ -483,6 +541,28 @@ impl PyWorld {
     // --- metadata ---------------------------------------------------------
 
     /// Per-stage records: id, process type/version, hashes, timing, cache hits, conservation.
+    /// Terrain metrics, world-only measurements and invariants as a dict (see
+    /// `planet_core::validate`). `reference` names a stored reference
+    /// (`"earth"`) on this world's grid level; it is attached to the report.
+    #[pyo3(signature = (reference=None))]
+    fn validation_report<'py>(
+        &self,
+        py: Python<'py>,
+        reference: Option<&str>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let reference = match reference {
+            Some(name) => Some(Reference::lookup(name, self.grid_level()).map_err(err)?),
+            None => None,
+        };
+        let w = self.inner.clone();
+        let report = py
+            .detach(move || {
+                validate::validate_world(&w, reference.as_ref()).map_err(|e| e.to_string())
+            })
+            .map_err(err)?;
+        to_py(py, &report)
+    }
+
     fn stages<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         to_py(py, &self.inner.stages)
     }
@@ -663,13 +743,91 @@ fn processes() -> Vec<(String, String)> {
         .collect()
 }
 
+/// A bare geodesic grid, without a generated world: enough to resample a
+/// dataset onto the grid and measure it with `terrain_metrics`.
+#[pyclass(name = "Grid", module = "planetsim", frozen)]
+struct PyGrid {
+    inner: Arc<GeodesicGrid>,
+    radius_m: f64,
+}
+
+#[pymethods]
+impl PyGrid {
+    #[new]
+    #[pyo3(signature = (level, radius_m=6.371e6))]
+    fn new(py: Python<'_>, level: u32, radius_m: f64) -> PyResult<Self> {
+        let g = py
+            .detach(move || GeodesicGrid::new(level).map_err(|e| e.to_string()))
+            .map_err(err)?;
+        Ok(Self {
+            inner: Arc::new(g),
+            radius_m,
+        })
+    }
+    #[getter]
+    fn level(&self) -> u32 {
+        self.inner.descriptor().level
+    }
+    #[getter]
+    fn radius_m(&self) -> f64 {
+        self.radius_m
+    }
+    #[getter]
+    fn cell_count(&self) -> usize {
+        self.inner.cell_count()
+    }
+    /// Cell areas in m².
+    fn areas_m2<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        let r2 = self.radius_m.powi(2);
+        PyArray1::from_vec(py, self.inner.areas().iter().map(|a| a * r2).collect())
+    }
+    /// Index of the cell containing (lat, lon) in degrees.
+    fn locate(&self, lat_deg: f64, lon_deg: f64) -> u32 {
+        self.inner
+            .locate(LatLon::from_degrees(lat_deg, lon_deg).to_unit_vector())
+    }
+}
+
+/// Terrain metrics of `elevation` (m, relative to sea level; float64 [cells])
+/// and `land` (bool [cells]) on the grid of `world` (a `World` or a `Grid`),
+/// as a dict. `radius_m` defaults to the world's or grid's radius.
+#[pyfunction]
+#[pyo3(signature = (world, elevation, land, radius_m=None))]
+fn terrain_metrics<'py>(
+    py: Python<'py>,
+    world: &Bound<'py, PyAny>,
+    elevation: PyReadonlyArray1<'py, f64>,
+    land: PyReadonlyArray1<'py, bool>,
+    radius_m: Option<f64>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let e = elevation.as_slice().map_err(err)?.to_vec();
+    let l = land.as_slice().map_err(err)?.to_vec();
+    let (grid, default_radius): (Arc<dyn SphereGrid>, f64) =
+        if let Ok(w) = world.extract::<PyRef<PyWorld>>() {
+            (w.inner.grid.clone(), w.inner.radius_m())
+        } else if let Ok(g) = world.extract::<PyRef<PyGrid>>() {
+            (g.inner.clone(), g.radius_m)
+        } else {
+            return Err(PyValueError::new_err("expected a World or a Grid"));
+        };
+    let radius = radius_m.unwrap_or(default_radius);
+    let m = py
+        .detach(move || {
+            validate::terrain_metrics(&*grid, radius, &e, &l).map_err(|e| e.to_string())
+        })
+        .map_err(err)?;
+    to_py(py, &m)
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyPlanetConfig>()?;
     m.add_class::<PyWorld>()?;
+    m.add_class::<PyGrid>()?;
     m.add_function(wrap_pyfunction!(presets, m)?)?;
     m.add_function(wrap_pyfunction!(grid_stats, m)?)?;
     m.add_function(wrap_pyfunction!(processes, m)?)?;
+    m.add_function(wrap_pyfunction!(terrain_metrics, m)?)?;
     m.add("PlanetError", m.py().get_type::<PlanetError>())?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())

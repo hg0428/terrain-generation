@@ -48,6 +48,7 @@ Other commands:
 - `planet generate --config my_planet.toml --out ... [--level N] [--seed S] [--reuse]` generates from a config. `--reuse` loads unchanged stages from the existing world instead of recomputing them.
 - `planet export ... --gray16` writes a 16-bit grayscale heightmap, with the value range in a `.json` sidecar.
 - `planet grid-stats --level N`, `planet processes`, `planet materials list|show <id>|validate <dir>`.
+- `planet validate WORLD [--reference earth] [--json OUT]` measures a saved world (hypsometry, relief and slope, coastline, landmasses, distance from the sea, ocean crust age, river concavity, sediment budget), compares it with Earth on the same grid (ETOPO 2022; levels 5–8), and exits non-zero if an invariant fails. See [docs/milestone3.md](docs/milestone3.md#validation-planet-validate).
 - `planet verify-determinism --preset earth-like --threads 1,4,12` checks that output is identical for different thread counts.
 
 ### Python
@@ -195,9 +196,10 @@ UPDATE_GOLDEN=1 cargo test -p planet-core --test world golden
 
 **Not ready:**
 
-- **No climate or weather; erosion is rivers and the sea only.** Runoff is uniform, and there are no glaciers, hillslope, coastal or wind processes, or lithology-dependent erodibility. Crater retention on Earth-like bodies is a 100 Myr stand-in for erosion. Climate, the subsurface, caves and weather are milestones 4–9.
+- **No climate or weather; erosion is rivers, hillslopes and the sea.** Runoff is uniform; hillslope creep and landslides use one site's calibration and barely act on grids of tens of kilometres; there are no glaciers, coastal or wind processes, or lithology-dependent erodibility. Crater retention on Earth-like bodies is a 100 Myr stand-in for erosion. Climate, the subsurface, caves and weather are milestones 4–9.
 - **Known calibration errors:**
   - Earth-like land fraction is too high: 0.32–0.36 over seeds 1–5 against 0.277, so the preset test `earth_hypsometry_reference` fails on seed 1 (0.357 against its 0.25–0.33 window). Continental crust has broad interiors (cratons; rifts follow weak belts), but land interiors are about two thirds of Earth's (share of land over 600 km from the sea 0.10–0.33, mean 0.24, against 0.36). The plate history makes ocean floor about twice as fast as Earth, and its fastest plates move 18–20 cm/yr typically. Land also has too much high ground (1.7–3.1× Earth's area above 3 km at the last level-8 measurement), is about 2× rougher than Earth cell to cell, and has too-gentle slopes and too-smooth coasts (see [docs/milestone3.md](docs/milestone3.md#open-problems));
+  - the plate history does not enforce its 70 km maximum crust thickness: Earth-like seed 24 yields an unusable world (17% of the planet above 3 km) that passes every invariant, and milder thickening excesses appear in other seeds (see [open problem 10](docs/milestone3.md#open-problems));
   - Mars lacks a Tharsis-scale rise;
   - maria cover 13% of the surface rather than 16–17%; their ~2 km mean thickness sits between published GRAIL-era estimates (0.74 km; ≥1.5 km), and basin-centre fill matches;
   - basins over 1200 km keep little crust at the centre (South Pole–Aitken keeps ~40%); crust inflow during collapse is modelled but, like relaxation, needs a hot early lithosphere that the default history lacks;

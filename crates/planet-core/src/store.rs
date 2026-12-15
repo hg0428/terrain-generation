@@ -106,6 +106,7 @@ pub struct FieldEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dtype {
     F64,
+    F32,
     U32,
     U16,
 }
@@ -114,6 +115,7 @@ impl Dtype {
     fn name(self) -> &'static str {
         match self {
             Dtype::F64 => "float64",
+            Dtype::F32 => "float32",
             Dtype::U32 => "uint32",
             Dtype::U16 => "uint16",
         }
@@ -121,13 +123,14 @@ impl Dtype {
     fn size(self) -> usize {
         match self {
             Dtype::F64 => 8,
-            Dtype::U32 => 4,
+            Dtype::F32 | Dtype::U32 => 4,
             Dtype::U16 => 2,
         }
     }
     fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "float64" => Dtype::F64,
+            "float32" => Dtype::F32,
             "uint32" => Dtype::U32,
             "uint16" => Dtype::U16,
             _ => return None,
@@ -135,7 +138,7 @@ impl Dtype {
     }
     fn fill_value(self) -> Value {
         match self {
-            Dtype::F64 => json!(0.0),
+            Dtype::F64 | Dtype::F32 => json!(0.0),
             _ => json!(0),
         }
     }
@@ -179,9 +182,18 @@ fn write_array(
         Some(c) => vec![CHUNK_ROWS, c],
         None => vec![CHUNK_ROWS],
     };
+    let row_dim = attributes
+        .get("_row_dimension")
+        .and_then(|v| v.as_str())
+        .unwrap_or("cell")
+        .to_string();
+    let mut attributes = attributes;
+    if let Some(o) = attributes.as_object_mut() {
+        o.remove("_row_dimension");
+    }
     let dims: Vec<&str> = match cols {
-        Some(_) => vec!["cell", "component"],
-        None => vec!["cell"],
+        Some(_) => vec![&row_dim, "component"],
+        None => vec![&row_dim],
     };
     write_json(
         &dir.join("zarr.json"),
@@ -455,6 +467,60 @@ fn write_field(fields_dir: &Path, f: &Field) -> Result<(), StoreError> {
             a["global"] = serde_json::to_value(g).expect("json");
             write_group(&dir, a)
         }
+        FieldData::Layered(l) => {
+            let mut a = attrs;
+            a["members"] = json!(l.members);
+            a["origins"] = json!(l.origins);
+            a["layout"] = json!(
+                "layers of cell c are offsets[c]..offsets[c+1], bottom first; formation times are seconds before present, NaN where not recorded; fractions are volume fractions over members"
+            );
+            write_group(&dir, a)?;
+            let layer = json!({ "_row_dimension": "layer" });
+            let e = l.members.len();
+            write_array(
+                &dir.join("offsets"),
+                Dtype::U32,
+                l.offsets.len(),
+                None,
+                &u32s_to_bytes(&l.offsets),
+                json!({ "_row_dimension": "cell_boundary" }),
+            )?;
+            let n = l.layer_count();
+            for (name, v) in [
+                ("thickness", &l.thickness),
+                ("formed_youngest_s", &l.formed_youngest_s),
+                ("formed_oldest_s", &l.formed_oldest_s),
+            ] {
+                write_array(
+                    &dir.join(name),
+                    Dtype::F64,
+                    n,
+                    None,
+                    &f64s_to_bytes(v.iter().copied()),
+                    layer.clone(),
+                )?;
+            }
+            write_array(
+                &dir.join("origin"),
+                Dtype::U16,
+                n,
+                None,
+                &u16s_to_bytes(&l.origin),
+                layer.clone(),
+            )?;
+            write_array(
+                &dir.join("fractions"),
+                Dtype::F32,
+                n,
+                Some(e.max(1)),
+                &if e == 0 {
+                    Vec::new()
+                } else {
+                    l.fractions.iter().flat_map(|x| x.to_le_bytes()).collect()
+                },
+                layer,
+            )
+        }
     }
 }
 
@@ -512,6 +578,43 @@ fn read_field(fields_dir: &Path, name: &str, entry: &FieldEntry) -> Result<Field
                 legend,
                 ids: bytes_to_u16s(&ids),
                 fractions: bytes_to_f64s(&fr),
+            })
+        }
+        FieldKind::Layered => {
+            let meta_path = dir.join("zarr.json");
+            let text = std::fs::read_to_string(&meta_path).map_err(io(&meta_path))?;
+            let meta: Value = serde_json::from_str(&text).map_err(|e| corrupt(&e.to_string()))?;
+            let members: Vec<crate::field::LayerMember> =
+                serde_json::from_value(meta["attributes"]["members"].clone())
+                    .map_err(|_| corrupt("members"))?;
+            let origins: Vec<String> =
+                serde_json::from_value(meta["attributes"]["origins"].clone())
+                    .map_err(|_| corrupt("origins"))?;
+            let (_, _, off, _) = read_array(&dir.join("offsets"), Dtype::U32)?;
+            let f64s = |name: &str| -> Result<Vec<f64>, StoreError> {
+                Ok(bytes_to_f64s(&read_array(&dir.join(name), Dtype::F64)?.2))
+            };
+            let (_, _, origin, _) = read_array(&dir.join("origin"), Dtype::U16)?;
+            let (_, cols, fr, _) = read_array(&dir.join("fractions"), Dtype::F32)?;
+            if cols != Some(members.len().max(1)) {
+                return Err(corrupt("layer fractions do not match the member count"));
+            }
+            let fractions = if members.is_empty() {
+                Vec::new()
+            } else {
+                fr.chunks_exact(4)
+                    .map(|c| f32::from_le_bytes(c.try_into().expect("4")))
+                    .collect()
+            };
+            FieldData::Layered(crate::field::LayeredField {
+                members,
+                origins,
+                offsets: bytes_to_u32s(&off),
+                thickness: f64s("thickness")?,
+                formed_youngest_s: f64s("formed_youngest_s")?,
+                formed_oldest_s: f64s("formed_oldest_s")?,
+                origin: bytes_to_u16s(&origin),
+                fractions,
             })
         }
         FieldKind::Global => {
@@ -869,6 +972,61 @@ mod tests {
             std::env::temp_dir().join(format!("planet-store-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn layered_field_roundtrip() {
+        use crate::field::{Layer, LayerMember, LayeredField};
+        let d = tmpdir("layered");
+        let members = vec![
+            LayerMember {
+                label: "crust:granite".into(),
+                material: "granite".into(),
+            },
+            LayerMember {
+                label: "crust:basalt".into(),
+                material: "basalt".into(),
+            },
+        ];
+        let n = CHUNK_ROWS + 5;
+        let l = LayeredField::from_cells(
+            members,
+            vec!["unrecorded".into(), "marine".into()],
+            (0..n).map(|c| {
+                let mut v = vec![Layer {
+                    thickness: 1000.0 + c as f64,
+                    formed_s: None,
+                    origin: 0,
+                    fractions: vec![0.75, 0.25],
+                }];
+                if c % 3 == 0 {
+                    v.push(Layer {
+                        thickness: 2.5,
+                        formed_s: Some((1.0, 2.0 + c as f64)),
+                        origin: 1,
+                        fractions: vec![0.0, 1.0],
+                    });
+                }
+                v
+            }),
+        );
+        let spec = FieldSpec::new("column", FieldKind::Layered, Unit::meter(), "test");
+        let f = Field::new(spec, FieldData::Layered(l));
+        f.validate(n).unwrap();
+        write_field(&d, &f).unwrap();
+        let entry = FieldEntry {
+            kind: FieldKind::Layered,
+            unit: Unit::meter(),
+            description: "test".into(),
+            producer: "test".into(),
+            stage_hash: String::new(),
+            field_hash: String::new(),
+            data_checksum: f.data_checksum(),
+        };
+        let back = read_field(&d, "column", &entry).unwrap();
+        // NaN formation times compare unequal, so compare checksums.
+        assert_eq!(back.data_checksum(), f.data_checksum());
+        back.validate(n).unwrap();
     }
 
     #[test]

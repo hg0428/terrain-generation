@@ -1,0 +1,129 @@
+{
+ "name": "earth",
+ "level": 5,
+ "radius_m": 6371000.0,
+ "source": {
+  "dataset": "ETOPO 2022 v1, 60 arc-second bedrock elevation, NOAA NCEI (every 6th sample)",
+  "licence": "public domain (US government work)",
+  "url": "https://www.ngdc.noaa.gov/thredds/dodsC/global/ETOPO2022/60s/60s_bed_elev_netcdf/ETOPO_2022_v1_60s_N90W180_bed.nc.dods?z[0:6:10799][0:6:21599],lat[0:6:10799],lon[0:6:21599]",
+  "sha256": "e594e53007db20ade1e116112938d873dbd1aac8c41cee8c761e52f7c751d5b3",
+  "sampling": "6 arc-minute point samples (every 6th value of the 1 arc-minute grid in latitude and longitude, not block averages), 1800 x 3600 values; each sample assigned to the grid cell containing it, cell elevation = cos(latitude)-weighted mean of its samples",
+  "land_definition": "ETOPO bedrock elevation > 0 m; sea level is 0 m"
+ },
+ "metrics": {
+  "cells": 10242,
+  "spacing_km": 223.1619519025946,
+  "land_fraction": 0.27317936875108784,
+  "hypsometry_500m": [
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.00204670901572616,
+   0.03533508175164822,
+   0.10007014412487227,
+   0.11082986440618624,
+   0.11841017022629641,
+   0.09854260938038693,
+   0.07176048655619109,
+   0.037512090673744,
+   0.026182164823878862,
+   0.02035858651468359,
+   0.018890467377685852,
+   0.024160437390634483,
+   0.06272181900697812,
+   0.16525900338471927,
+   0.05640452345779363,
+   0.030098994106816514,
+   0.00870304280187742,
+   0.004260687976835321,
+   0.0012453942735201672,
+   0.0020752974228569385,
+   0.001251033774410597,
+   0.001316474661997152,
+   0.0015238378308695098,
+   0.0010410790593913303,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "land_mode_bin_m": 0.0,
+  "ocean_mode_bin_m": -4500.0,
+  "land_elevation_p10_p50_p90_m": [
+   77.77275488341651,
+   385.46653437123246,
+   1356.8731130945068
+  ],
+  "ocean_elevation_p10_p50_p90_m": [
+   -5294.712856875295,
+   -4005.0393196986047,
+   -647.5891286016509
+  ],
+  "area_above_3km": 0.0072077227495255325,
+  "land_neighbour_dz_p50_p90_m": [
+   124.7866967097138,
+   599.779283338781
+  ],
+  "mountain_neighbour_dz_p50_m": 347.9366462380202,
+  "ocean_neighbour_dz_p50_p90_m": [
+   272.0271306028999,
+   1318.84390068708
+  ],
+  "land_slope_p50_p90_p99": [
+   0.0005204761811519966,
+   0.002483943770953361,
+   0.00791923725867453
+  ],
+  "depth_bands": {
+   "m0_to_m200": 0.039717004424288785,
+   "m200_to_m1000": 0.04716525197332392,
+   "m1000_to_m3000": 0.10294330938999247,
+   "m3000_to_m6000": 0.5349483564455781,
+   "below_m6000": 0.0020467090157261615
+  },
+  "coast_edges_by_smoothing": [
+   1948,
+   1656,
+   1142,
+   865,
+   568
+  ],
+  "coast_dimension": 1.5032010126822688,
+  "landmasses": 23,
+  "largest_landmass_share": 0.7509478434087768,
+  "top5_landmass_shares": [
+   0.7509478434087768,
+   0.12817078543080948,
+   0.05529576842989711,
+   0.042049389305455,
+   0.005435402606793877
+  ],
+  "korcak_exponent": 0.33597371836986706,
+  "landmasses_ge_10_cells": 6,
+  "interior_land": {
+   "far_300_km": 0.6910106468434497,
+   "far_600_km": 0.4984688150693384,
+   "far_1000_km": 0.24176117145115683,
+   "largest_share": 0.7509478434087768,
+   "largest_share_eroded_2": 0.3971069816237564,
+   "largest_share_eroded_4": 0.4291350394995032
+  },
+  "interior_above_m1000": {
+   "far_300_km": 0.7845361103097127,
+   "far_600_km": 0.6133937760209558,
+   "far_1000_km": 0.3495127190663786,
+   "largest_share": 0.8354107290155464,
+   "largest_share_eroded_2": 0.7446801318100378,
+   "largest_share_eroded_4": 0.6507110222058148
+  }
+ }
+}

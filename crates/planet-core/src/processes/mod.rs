@@ -122,8 +122,18 @@ pub fn default_stages() -> Vec<StageConfig> {
             lithology::TYPE_NAME,
             "rename = { surface_material = \"bedrock_material\", surface_minerals = \"bedrock_minerals\" }",
         ),
-        stage("surface_history", surface_history::TYPE_NAME, ""),
-        stage("space_weathering", optics::TYPE_NAME, ""),
+        // The surface history's surface and column are intermediate: the
+        // landscape stage (or its pass-through) gives the final ones.
+        stage(
+            "surface_history",
+            surface_history::TYPE_NAME,
+            "rename = { surface_material = \"surface_material_resurfaced\", surface_minerals = \"surface_minerals_resurfaced\", column = \"column_resurfaced\" }",
+        ),
+        stage(
+            "space_weathering",
+            optics::TYPE_NAME,
+            "rename = { surface_minerals = \"surface_minerals_resurfaced\" }",
+        ),
         // Rivers and the sea reshape the surface where there is liquid water;
         // elsewhere this passes it through.
         stage(

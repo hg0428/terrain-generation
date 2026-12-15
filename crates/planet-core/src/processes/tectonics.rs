@@ -1106,6 +1106,67 @@ struct Out {
     info: serde_json::Value,
 }
 
+impl Out {
+    /// This result as area means over the cells of `target` (see
+    /// [`CellMeans`](crate::grid::transfer::CellMeans)). Continuous fields are means;
+    /// density is the mass-weighted mean, so that thickness and mass per area are both
+    /// conserved (Airy isostasy is linear in the two); categories take the value covering
+    /// the largest share of the cell.
+    fn to_cell_means(self, source: &dyn SphereGrid, target: &dyn SphereGrid) -> Out {
+        let t = crate::grid::transfer::CellMeans::new(source, target);
+        let mass: Vec<f64> = self
+            .thickness
+            .iter()
+            .zip(&self.density)
+            .map(|(h, rho)| h * rho)
+            .collect();
+        let thickness = t.mean(&self.thickness);
+        let density = t
+            .mean(&mass)
+            .iter()
+            .zip(&thickness)
+            .map(|(m, h)| m / h)
+            .collect();
+        let velocity = t
+            .mean_vec3(&self.velocity)
+            .iter()
+            .zip(target.positions())
+            .map(|(v, &x)| *v - x * v.dot(x))
+            .collect();
+        let mut info = self.info;
+        if let Some(o) = info.as_object_mut() {
+            o.insert(
+                "assembly_grid".into(),
+                serde_json::json!({
+                    "level": source.descriptor().level,
+                    "cells": source.cell_count(),
+                    "quadrature_subdivision": t.subdivision,
+                }),
+            );
+        }
+        Out {
+            plate: t.mode(&self.plate),
+            plate_labels: self.plate_labels,
+            velocity,
+            boundary: t.mode(&self.boundary),
+            crust_type: t.mode(&self.crust_type),
+            thickness,
+            load: t.mean(&self.load),
+            density,
+            crust_age: t.mean(&self.crust_age),
+            surface_age: t.mean(&self.surface_age),
+            setting: t.mode(&self.setting),
+            dynamic: t.mean(&self.dynamic),
+            recent_thickening: t.mean(&self.recent_thickening),
+            substrate_density: self.substrate_density,
+            thin_pole: self.thin_pole,
+            plates: self.plates,
+            hotspots: self.hotspots,
+            info,
+        }
+    }
+}
+
 fn smoothstep(x: f64) -> f64 {
     let t = x.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -3014,6 +3075,24 @@ impl Process for Tectonics {
             liquid_water: inputs.number(self.names.get("liquid_water"))? > 0.5,
         };
         let mut out = match regime {
+            "mobile_lid" if self.p.history == "plates" => {
+                // The plate history and everything assembled from it (plate boundaries,
+                // distances to trenches, arcs and coasts, crust profiles across them) are
+                // built on the history's own grid, whose spacing is a physical length.
+                // The output grid then receives cell means of that one result, so the
+                // tectonic state is the same at every output level (see
+                // docs/record_convergence.md).
+                let hgrid = PlateHistory::internal_grid(ctx.radius_m(), self.p.history_spacing_m);
+                let hctx = ProcessContext {
+                    grid: &hgrid,
+                    planet: ctx.planet,
+                    materials: ctx.materials,
+                    seed: ctx.seed,
+                    stage_id: ctx.stage_id,
+                };
+                let out = self.mobile_lid(&hctx, Some(surface))?;
+                out.to_cell_means(&hgrid, ctx.grid)
+            }
             "mobile_lid" => self.mobile_lid(ctx, Some(surface))?,
             other => self.single_lid(ctx, other)?,
         };

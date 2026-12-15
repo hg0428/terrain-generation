@@ -2,6 +2,14 @@
 
 Status: **revision 4. Milestone 1 (foundation) implemented: see §13.1 and the README.**
 
+**Under revision (2026-12-13):** [world_at_every_scale.md](world_at_every_scale.md) (draft) replaces:
+- §2's discrete global/regional/local levels with one continuous scale;
+- the `level` argument in §3.1 with a footprint;
+- milestone 6 in §13;
+- part of §15 (habitat and vegetation aggregates become engine outputs).
+
+Where the two disagree, the draft states the intended direction.
+
 What changed in revision 4:
 
 - **Anticipated use cases** (§1.1): synthetic remote sensing, landing-site and traverse planning, worldbuilding tools, strategy/4X games, multiplayer servers, star systems and moons, coupled ecosystem simulations, exoplanet observation. No one has committed to these yet; they are listed for the requirements they add.

@@ -142,3 +142,25 @@ def test_export_image(world, tmp_path):
     legend = json.loads(out.with_suffix(".json").read_text())
     assert legend["field"] == "elevation"
     world.export_image("surface_minerals", str(tmp_path / "fe.png"), element="Fe", projection="globe", width=128)
+
+
+def test_layered_column(world):
+    """The layered column reads as CSR arrays and agrees with crust thickness."""
+    n = world.cell_count
+    with pytest.raises(ValueError):
+        world.field("column")
+    col = world.layers("column")
+    off = np.asarray(col["offsets"])
+    th = np.asarray(col["thickness"])
+    fr = np.asarray(col["fractions"])
+    assert off.shape == (n + 1,) and off[0] == 0 and off[-1] == th.size
+    assert np.all(np.diff(off) >= 0) and np.all(th > 0)
+    assert fr.shape == (th.size, len(col["members"]))
+    assert np.allclose(fr.sum(axis=1), 1.0, atol=1e-5)
+    assert np.asarray(col["origin"]).max() < len(col["origins"])
+    # The column the surface history builds spans the crust.
+    before = world.layers("column_resurfaced")
+    cs = np.concatenate([[0.0], np.cumsum(before["thickness"])])
+    o = np.asarray(before["offsets"])
+    total = cs[o[1:]] - cs[o[:-1]]
+    assert np.allclose(total, np.asarray(world.field("crust_thickness_resurfaced")), atol=1e-3)

@@ -74,6 +74,12 @@ impl<'a> Inputs<'a> {
         })
     }
 
+    pub fn layered(&self, name: &str) -> Result<&'a crate::field::LayeredField, ProcessError> {
+        self.get(name)?
+            .as_layered()
+            .ok_or_else(|| ProcessError::Failed(format!("input '{name}' is not a layered field")))
+    }
+
     pub fn global(&self, name: &str) -> Result<&'a GlobalValue, ProcessError> {
         self.get(name)?.as_global().ok_or_else(|| {
             ProcessError::Failed(format!("input '{name}' is not a planet-wide value"))

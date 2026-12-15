@@ -1,5 +1,6 @@
 //! Typed data defined on the cells of a [`SphereGrid`](crate::grid::SphereGrid).
 
+pub use crate::layered::{Layer, LayerMember, LayerRef, LayeredField};
 use crate::math::Vec3;
 use crate::units::Unit;
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,9 @@ pub enum FieldKind {
     /// A planet-wide value (not per cell): a number, text, map, table or
     /// record. See [`GlobalValue`].
     Global,
+    /// A stack of layers per cell (thickness, formation time, origin and
+    /// composition of each). See [`LayeredField`].
+    Layered,
 }
 
 /// Name, kind, unit and meaning of a field. Processes declare their inputs and
@@ -63,6 +67,7 @@ pub enum FieldData {
     Categorical(CategoricalField),
     Composition(CompositionField),
     Global(GlobalValue),
+    Layered(LayeredField),
 }
 
 /// A planet-wide value. Pipeline stages exchange these by name exactly like
@@ -468,6 +473,7 @@ impl Field {
             FieldData::Categorical(_) => FieldKind::Categorical,
             FieldData::Composition(_) => FieldKind::Composition,
             FieldData::Global(_) => FieldKind::Global,
+            FieldData::Layered(_) => FieldKind::Layered,
         }
     }
 
@@ -479,6 +485,7 @@ impl Field {
             FieldData::Categorical(c) => c.values.len(),
             FieldData::Composition(c) => c.cell_count(),
             FieldData::Global(_) => 0,
+            FieldData::Layered(l) => l.cell_count(),
         }
     }
 
@@ -514,6 +521,13 @@ impl Field {
     pub fn as_composition(&self) -> Option<&CompositionField> {
         match &self.data {
             FieldData::Composition(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn as_layered(&self) -> Option<&LayeredField> {
+        match &self.data {
+            FieldData::Layered(l) => Some(l),
             _ => None,
         }
     }
@@ -570,6 +584,9 @@ impl Field {
                 }
             }
             FieldData::Composition(c) => c.validate(cells)?,
+            FieldData::Layered(l) => l
+                .validate(cells)
+                .map_err(|reason| FieldError::InvalidLayers { reason })?,
             FieldData::Global(_) => unreachable!("handled above"),
         }
         Ok(())
@@ -623,6 +640,10 @@ impl Field {
                 h.update(b"global");
                 g.hash_into(&mut h);
             }
+            FieldData::Layered(l) => {
+                h.update(b"layered");
+                l.hash_into(&mut h);
+            }
         }
         h.finalize().to_hex().to_string()
     }
@@ -642,6 +663,8 @@ pub enum FieldError {
     Invalid { cell: usize, reason: String },
     #[error("invalid planet-wide value: {reason}")]
     InvalidGlobal { reason: String },
+    #[error("invalid layers: {reason}")]
+    InvalidLayers { reason: String },
 }
 
 #[cfg(test)]

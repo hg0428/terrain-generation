@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/planet-core", "crates/planet-cli", "crates/planet-py"]
+members = ["crates/planet-core", "crates/planet-world", "crates/planet-cli", "crates/planet-py"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 planet-core = { path = "crates/planet-core" }
+planet-world = { path = "crates/planet-world" }
 blake3 = "1.8"
 libm = "0.2"
 rayon = "1.12"

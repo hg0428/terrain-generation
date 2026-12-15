@@ -379,6 +379,33 @@ pub fn render_field(
                 .collect()
         }
         FieldData::Global(_) => unreachable!("checked above"),
+        FieldData::Layered(l) => {
+            // The member with the largest share of each cell's top layer.
+            legend.categories = l
+                .members
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (m.label.clone(), category_color(i as u32)))
+                .collect();
+            sample_cells(grid, opts.projection, w, h)
+                .into_iter()
+                .map(|cell| {
+                    cell.map(|cell| {
+                        l.layers(cell as usize)
+                            .next_back()
+                            .and_then(|top| {
+                                (0..top.fractions.len()).max_by(|&a, &b| {
+                                    top.fractions[a]
+                                        .total_cmp(&top.fractions[b])
+                                        .then(b.cmp(&a))
+                                })
+                            })
+                            .map(|d| category_color(d as u32))
+                            .unwrap_or([0, 0, 0])
+                    })
+                })
+                .collect()
+        }
         FieldData::Vector(v) => {
             // Magnitude, as a scalar.
             let mags: Vec<f64> = v.iter().map(|x| x.length()).collect();

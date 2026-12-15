@@ -12,7 +12,9 @@ Several measured statistics are still outside Earth's range (see [Measurements](
 | # | Stage | Change |
 |---|---|---|
 | 3 | `tectonics` | `history = "plates"` is now the default for mobile-lid bodies; `snapshot` remains as an option. It has a new output, `recent_crust_thickening`. |
-| 8 | `landscape` | **New**, `core.landscape`. It reads `elevation_resurfaced` (by rename) and writes `elevation_eroded`, `eroded_thickness`, `sediment_thickness`, `drainage_area` and `landscape_info`. It passes the surface through unchanged unless liquid water is stable at the surface and the body has water. |
+| 6 | `surface_history` | New output `column` (layers above the Moho), renamed `column_resurfaced` in the default pipeline, along with `surface_material_resurfaced` and `surface_minerals_resurfaced`. |
+| 7 | `space_weathering` | Reads `surface_minerals_resurfaced` (by rename). |
+| 8 | `landscape` | **New**, `core.landscape`. It reads `elevation_resurfaced` (by rename) and writes `elevation_eroded`, `eroded_thickness`, `sediment_thickness`, `drainage_area` and `landscape_info`. It also reads the resurfaced column, surface material and surface minerals and writes the final `column`, `surface_material` and `surface_minerals` (see [Layered columns](#layered-columns-column)). When liquid water is not stable at the surface, or the body has no water, it passes everything through unchanged. |
 | 9 | `ocean` | Reads `elevation_eroded` (by rename). |
 
 The stage list is the same for every body. Moon and Mars output is bit-identical to before, because their landscape stage is inactive (no stable liquid water). Their `recent_crust_thickening` is zero.
@@ -65,7 +67,7 @@ See the module documentation for the details. Changes made in this milestone:
   Full pipeline at 0.9: land 0.30–0.38 (mean 0.345; off: 0.32–0.36, mean 0.342; seed 1 moves into the `earth_hypsometry_reference` window and seed 2 out of Earth's range, a reshuffle rather than a fix); land farther than 600 km from the sea 0.26 on average (off: 0.24); the 0 to −1 km band 0.07–0.14 (off: 0.08–0.13); bimodal on every seed. Suction makes plate motion more coherent and slows the fastest plates, but it also lets more plates survive, and it closes only part of the gap in open problem 5. It is off by default: the share of slab force that acts through the mantle is not established here, and the measured effect is moderate. The 0.5 column was run with the flow solved at full resolution; the others on the coarse grid.
 - **Collision diagnostics.** The history budget now reports `collision_convergence_m3` (convergence × contact length × thinner crust × time across converging continent–continent boundaries) and `collision_contact_m_s` (converging contact length × time).
 
-## Landscape evolution (`landscape.rs`)
+## Landscape evolution (`landscape/`)
 
 It runs for 30 Myr in 0.1 Myr steps on the output grid, in the dry frame used by `core.isostasy`.
 
@@ -75,9 +77,10 @@ It runs for 30 Myr in 0.1 Myr steps on the output grid, in the dry frame used by
 3. Priority-flood routing across depressions (Barnes et al. 2014).
 4. Erosion and deposition by stream power: ∂z/∂t = −K·A^m·S + G·Qs/A (Yuan et al. 2019). It uses m = 0.5 and n = 1, an implicit solve in receiver order (Braun & Willett 2013) and fixed-point iterations for deposition. A final flux pass conserves sediment exactly.
 5. Lakes trap sediment until they are full.
-6. Sediment reaching the sea runs down the steepest sea floor, filling each cell to the wave base (130 m) before moving on, so deltas and fans build along their paths.
-7. Depth-dependent marine diffusion of sediment (Rivenæs 1992).
-8. Every 10 steps, flexural rebound with the same Gaussian approximation of flexure as `core.isostasy`.
+6. Hillslope creep by the nonlinear law of Roering et al. (1999), q = D·S/(1 − (S/Sc)²), between land cells and from land into the sea, then landslides: any land slope steeper than Sc sheds material to its lower neighbour until it stands at Sc.
+7. Sediment reaching the sea runs down the steepest sea floor, filling each cell to the wave base (130 m) before moving on, so deltas and fans build along their paths.
+8. Depth-dependent marine diffusion of sediment (Rivenæs 1992).
+9. Every 10 steps, flexural rebound with the same Gaussian approximation of flexure as `core.isostasy`.
 
 **Drainage area.** The erosion term uses the drainage area at the cell centre, capped by Hack's law (Hack 1957) for the upstream flow length. Where flow on the grid has not yet converged, a cell-wide strip down a slope holds several sub-grid channels. Without the cap, erosion grows as the square root of the grid spacing: it was about 1.3× per coarser level. With the cap, levels 7 and 8 agree within about 10%, and land fraction holds at 0.28–0.30 across levels 6–8.
 
@@ -87,13 +90,68 @@ It runs for 30 Myr in 0.1 Myr steps on the output grid, in the dry frame used by
 - `erodibility` K = 2×10⁻⁷ /yr: global rock erosion of about 5 km³/yr at level 8, Earth's order (Milliman & Farnsworth 2011);
 - `deposition_coefficient` G = 1;
 - marine diffusivities: 1000 m²/yr at sea level, falling with an e-folding depth of 200 m, plus 10 m²/yr in deep water;
-- `wave_base_m` = 130 m.
+- `wave_base_m` = 130 m;
+- hillslope D = 30 cm²/yr and Sc = 1.27: Roering et al. (1999)'s calibration in the Oregon Coast Range (30 ± 15 cm²/yr and 1.27 ± 0.1, as quoted by [Roering & Gerber 2005](https://www.uvm.edu/%7Epbierman/classes/gradsem/2005/papers/roering2005.pdf)). This is one vegetated, temperate site: D depends on climate and life, and Sc on the material, neither of which is modelled yet.
+
+**Hillslopes barely act on the default grids.** Creep acts over √(D·t), about 300 m in 30 Myr, against cells 28–56 km across, and grid slopes stay far below Sc, so landslides never trigger. Level 7, seeds 1–5, creep on against off: land fraction changes by at most 0.0003, and the area above 3 km by under 0.1%. At level 6 creep moves about 5 parts per million of the volume rivers erode. Both matter at fine resolution (regional refinement, milestone 6), and unit tests check them there: linear diffusion of a spherical harmonic, the nonlinear speed-up, and landslides leaving no slope above Sc with volume and budget conserved.
 
 Glacio-eustatic sea-level cycles are available (`eustatic_amplitude_m`) but off by default, since glaciation is a body input.
 
+## Layered columns (`column`)
+
+Status: **working and checked; not yet used by any process.** Erodibility does not depend on what is exposed yet (that is the next step).
+
+`column` is a new kind of field (`FieldKind::Layered`). Each cell holds a stack of layers, bottom first. Each layer has:
+- a thickness;
+- a formation span (youngest and oldest time, in seconds before present; NaN where not recorded);
+- an origin;
+- volume fractions over the column's members.
+
+Members are roles with materials, such as `crust:granodiorite` or `mantle:peridotite`. Minerals are derived from the material database, weighted by bulk density.
+
+It is stored in Zarr as a group: CSR offsets per cell plus per-layer arrays. From Python it is read with `world.layers(name)`. Rendering exports show the dominant member of the top layer.
+
+- **`core.surface_history`** writes the column it builds as it resurfaces: crust layers, lava, ejecta and so on. Their formation times are not recorded there yet (origin `unrecorded`).
+- **`core.landscape`** follows composition through every process that moves material:
+  - erosion takes the youngest deposits first, then the column from its top down, then the mantle member (or the bottom layer) below it;
+  - rivers carry the mixture of what they eroded upstream, so deltas and lake fills record their catchments;
+  - landslides, creep and marine diffusion move the top of the donor cell.
+
+  New layers are labelled `fluvial`, `lacustrine`, `marine` or `hillslope`. Deposits of one origin within `layer_interval_s` (1 Myr, chosen) pool into one layer, so the order within an interval is not recorded.
+- **Surface outputs after landscape:**
+  - `surface_minerals` is the top `surface_layer_m` (1 m, as in surface_history), sediment included;
+  - `surface_material` keeps its meaning of bedrock under loose cover: where rock was eroded, it is the main member of the highest remaining inherited layer.
+
+  Cells the landscape never touched keep their inputs exactly.
+- **Creep is now a gross exchange.** Each cell loses its top to lower neighbours and gains its higher neighbours' material, instead of applying only the net change. This is required for composition, and it changes the rock/sediment split slightly. The effect on one level-6 Earth-like world (seed 2):
+  - aggregate figures change by about 10⁻⁵;
+  - local elevation differs by 6 m RMS, mostly drainage reorganising after small changes;
+  - with creep off, output matches the earlier code to about 10⁻¹⁰ m.
+
+  `hillslope_creep_m3` now counts gross volume moved.
+- **Checks:**
+  - unit tests for the stack, pooling and storage;
+  - a landslide test that conserves each member's volume;
+  - two new `planet validate` invariants, `landscape_member_budget` and `landscape_column_thickness`: deposited volume per member equals eroded volume, and column = resurfaced column − eroded + sediment. On the level-6 world: 5×10⁻⁹ (from storing fractions as f32) and 4×10⁻¹¹ m.
+  - Moon and Mars outputs are bit-identical to before apart from the new and renamed fields. The golden file gained four keys and changed no values.
+- **Known gaps:**
+  - The landscape stage takes about twice as long (10 s → 21 s on level 6).
+  - The final `crust_thickness` does not include erosion and deposition, while `column` does.
+  - Some sea cells hold sediment piles up to about 16 km, from the "connected sea is full" rule (existing behaviour, now visible in the column).
+  - Columns average 12 layers per cell on level 6, up to about 80.
+
+## Validation (`planet validate`)
+
+`planet validate WORLD [--reference earth] [--json OUT]` measures a saved world and exits with status 2 if an invariant fails. It is library code (`planet_core::validate`), not a pipeline stage: it reads a finished world, so world checksums and golden files are unaffected. From Python: `world.validation_report("earth")` and `planetsim.terrain_metrics(world_or_grid, elevation, land)`.
+
+- **Terrain metrics** are the ones in [Measurements against Earth](#measurements-against-earth), plus land slope percentiles (|Δz| / centre distance over directed land neighbour pairs), the area shares of depth bands, and the shares of land farther than 300, 600 and 1000 km from the sea (graph distance in cells × mean cell spacing, not geodesic) with the largest landmass after eroding the mask by 2 and 4 cells. The interior numbers are also given for the mask `elevation > −1000 m`, which can be applied the same way to a model and to Earth. Percentiles are over cells or neighbour pairs, not area-weighted.
+- **World-only checks**, reported when the fields exist: mean age and 20 Myr histogram of oceanic crust; river concavity θ and steepness from a log–log fit of steepest-descent slope on `elevation_eroded` against `drainage_area`, for cells draining more than 100 of their own areas (omitted below 30 cells; the fit's r² is reported and has been low, 0.11 on one level-7 world); the landscape sediment budget.
+- **Invariants** (pass or fail): no NaN or infinity in any scalar, vector, number, map or table field; every stage's conservation laws passed (this includes the crust budget's element balance; elements the crust needs more of than the silicate reservoir holds are listed, not failed); `drainage_area` ≥ 0; with the landscape inactive, `eroded_thickness` and `sediment_thickness` are zero; with it active, the volumes of `eroded_thickness` and `sediment_thickness` agree to 10⁻⁶, and so do rock eroded and land + lake + sea deposits in `landscape_info`. The last check found a bug: re-eroded sediment was not taken off the deposits it had been counted in, so the counters held gross deposition and missed 2.8% on a level-7 world. They are net now, and every change of height in the landscape stage goes through one routine that keeps the fields, load and counters in step.
+- **Earth reference.** `crates/planet-core/data/reference/earth_etopo2022_level{5,6,7,8}.json` hold Earth's metrics on each grid, computed by the same Rust code from ETOPO 2022 v1 60 arc-second bedrock (NOAA NCEI, public domain) sampled at every 6th point (6 arc-minute point samples, not block averages) and averaged onto the grid cells with cos(latitude) weights. Land is bedrock > 0 m. `tools/reference/build_earth_reference.py` rebuilds them from the downloaded file after checking its sha256; the data file itself is not in the repository. Land fractions: 0.2732 (level 5), 0.2765 (6), 0.2770 (7), 0.2767 (8). There is no reference for other levels (the command says so), and none for other bodies.
+
 ## Measurements against Earth
 
-Earth-like preset, level 8, seeds 1–5, compared with ETOPO 2022 bedrock resampled to the same grid. The metrics script is in the session scratchpad, not the repository. **These numbers predate the craton, plate-speed and resampling-hole changes and have not been re-measured.** At level 7 after them, land fraction is 0.23–0.35.
+Earth-like preset, level 8, seeds 1–5, compared with ETOPO 2022 bedrock resampled to the same grid. The numbers came from throwaway scripts; `planet validate` now computes the same definitions. **These numbers predate the craton, plate-speed and resampling-hole changes and have not been re-measured.** They also predate assembling the tectonic state on the history grid (2026-12-13); for that change's effect at level 7, see [record_convergence.md](record_convergence.md). At level 7 after them, land fraction is 0.23–0.35.
 
 | | Model (5 seeds) | Earth |
 |---|---|---|
@@ -121,7 +179,20 @@ Global erosion at level 8 is 3.0–3.9 km³/yr. Before subduction zones were rou
    Tried and rejected, measured on 3–5 seeds: a coupled force balance with speed-dependent collision resistance, where plates weld when a collision stalls (transfer −25%, but area above 3 km rose to 1.7–3.1%, with more plates and longer contacts); requiring at least 500 or 1500 km of ocean between a new trench and continent on one side, else starting subduction at a passive margin instead (that fallback rarely succeeds, so few new plates formed, plates merged into 2–3, and transfer rose); continental subduction alone (it shrinks continents; see `collision_retained_fraction`). Each change to the speed of convergence lengthened the time collisions lasted by about the same factor. The measured lead is still initiation geometry: new trenches placed with continent close on both sides. A version that keeps them away without starving plate creation is the next thing to try. How collisions end (by slab break-off on Earth, not after a fixed shortening) is a second, unmeasured candidate.
    - Land fraction was above Earth's on every seed before the craton change and now spans 0.23–0.35 (see open problem 4).
    - With plate speeds bounded but with the start-up stall (level 7, seeds 1–5; not re-measured since), converging continent–continent contact averages 24–30 thousand km at 2.2–3.0 cm/yr: slower than before, but about twice as long. Transfer is 4.9–5.7×10¹⁸ m³ with cratons and 6.2–7.6×10¹⁸ with random-line rifts. The figures in the first bullet are from before these changes.
-2. **Land 1.7–2.5× rougher than Earth cell to cell** at level 8, against ETOPO resampled to the same grid. Valleys are cut at grid scale and nothing represents sub-grid hillslopes. Radial, comb-like valleys remain on smooth domes, because the starting roughness is 1 m white noise and the history's surface is smooth below its 112 km spacing.
+2. **Land too rough, from two separate causes.** Neighbour relief on land is 1.3–2.4× Earth's (ETOPO on the same grid). Splitting the relief of interior land (at least 6 cells from the sea) into bands by repeated neighbour averaging shows two parts. Level 8, RMS per band in metres, scale doubling per band from about 28 km:
+
+   | | 28–56 km | 56–110 | 110–220 | 220–450 | 450–900 |
+   |---|---|---|---|---|---|
+   | Earth | 54 | 61 | 85 | 128 | 236 |
+   | Model, seeds 1 / 2 (ratio) | 1.41 / 1.64 | 1.16 / 1.36 | 1.01 / 1.27 | 1.21 / 1.74 | 1.45 / 2.09 |
+   | Before the landscape stage, seeds 1 / 2 | 0.30 / 0.39 | 0.44 / 0.55 | 0.72 / 0.91 | 1.12 / 1.47 | 1.41 / 1.80 |
+   | Level 9, averaged to level 8, seed 1 | 1.17 | 1.03 | 0.94 | 1.13 | 1.43 |
+
+   - **Large scales come from the plate history.** The excess above about 220 km is there before the landscape stage runs and does not change with the landscape grid: mountain belts are too high or too broad (area above 3 km is about twice Earth's).
+   - **The grid scale depends on resolution.** The landscape stage cuts valleys one cell wide whatever the cell size, so a cell's height behaves like the channel floor, not the mean of the ground it covers. Run at level 9 and averaged to level 8, the finest band falls from 1.41× to 1.17× Earth's. The rest may be partly in the reference: ETOPO here is 6 arc-minute point samples averaged onto cells, which keeps some sub-cell relief.
+   - **Not the cause:** the Hack's-law cap on drainage area (turning it off changed neighbour relief by under 5% while erosion rose 1.6×), and hillslope creep, which acts over a few hundred metres.
+   - **Possible fix, not tried:** let a cell's height stand for its mean, above its channel by a sub-grid hillslope relief set by the erosion rate, Sc and the hillslope length.
+   - Separately, radial, comb-like valleys remain on smooth domes, because the starting roughness is 1 m white noise and the history's surface is smooth below its 112 km spacing.
 3. **Continental slopes too gentle.** The 200–1000 m depth band is 1.2–1.4× Earth's and the 1000–3000 m band is about half of it. Sediment builds out to the wave base along each path, and nothing carries it past the slope to deep-sea fans (turbidity currents).
 4. **Continental interiors are too small, and land fraction is high.** Share of an area farther than 600 / 1000 km from the sea, same level-7 grid, full pipeline, seeds 1–5:
 
@@ -223,3 +294,46 @@ Global erosion at level 8 is 3.0–3.9 km³/yr. Before subduction zones were rou
    - sediment porosity and compaction;
    - plate motion during the landscape stage.
 9. **Performance.** Earth-like at level 8 takes about 110 s, of which the landscape stage is about 60 s. Its flow routing and flux passes are serial.
+10. **The maximum crust thickness is not enforced in the plate history; seed 24 runs away.** Found 2026-12-13 while screening seeds 1–32 of the Earth-like preset at level 7. Not fixed.
+
+    **Symptom (seed 24, level 7).** Every invariant passes, but the planet is not usable:
+
+    | | Seed 24 | Median of 32 seeds | Earth |
+    |---|---|---|---|
+    | Area above 3 km (share of planet) | 17.4% | 1.25% | 0.76% |
+    | Land elevation p50 | 5454 m | not computed | 381 m |
+    | Land fraction | 0.241 | 0.343 | 0.277 |
+
+    Ocean floor averages 14 Myr old. To reproduce (the history does not depend on the output level):
+
+    ```bash
+    target/release/planet generate --preset earth-like --level 5 --seed 24 --out worlds/seed24
+    ```
+
+    **Cause.**
+    - `PlateHistory::flow_and_spread` spreads continental crust above `max_crust_thickness_m` (70 km) to thinner continental neighbours on the same plate, one cell ring per pass, for at most 64 passes. It then returns without checking or reporting what is left.
+    - The output stage of `core.tectonics` clamps thickness to 70 km, so `crust_thickness` looks legal. Nothing there records the volume removed.
+    - `recent_crust_thickening` is the internal thickness change since the denudation handoff, and it is **not** clamped. `core.landscape` applies it as uplift. In seed 24 (level 5) it reaches +243 km and −62 km, with 1.0% of the planet above +70 km. The surface rises from a maximum of 7.7 km before the landscape stage to 21.5 km after it.
+
+    **Internal maximum continental thickness** (km), from temporary logging in a throwaway copy of the engine, sampled after the spreading passes:
+
+    | Time (Myr) | 38 | 118 | 238 | 278 | 398 | 438 | 478 | 498 |
+    |---|---|---|---|---|---|---|---|---|
+    | Seed 24 | 70 | 115 | 53 | 111 | 210 | 148 | 267 | 485 |
+    | Seed 31 (looks normal) | 102 | 91 | 144 | 73 | 70 | 70 | 71 | 70 |
+
+    At the end of seed 24, 5606 internal cells are over the limit. Of those, 133 have no thinner continental neighbour on their plate. The other 5473 have one, so the passes ran out before the excess could spread.
+
+    **This is not only seed 24.** Seed 31 exceeds the limit at many steps (151 km at most) and ends with up to 46 km of `recent_crust_thickening`, 0.07% of the planet above 35 km. At level 8, the five best-scoring seeds of the 32 (31, 15, 13, 30, 11) end with 44–57 km of `recent_crust_thickening` at most, with under 0.04% of the planet above 35 km. Their internal thickness was not logged. How much this contributes to the high-ground excess in open problem 1 is unmeasured.
+
+    **Not established.**
+    - Why seed 24 keeps converging. Its plate count falls to 1–2 in the second half of the history. `normalize_motion` holding the mean speed fixed (open problem 1) is a likely contributor, not a measured one.
+    - How much crust volume the output clamp discards.
+    - Whether uncommitted work plays a part. `plate_history.rs` and `tectonics.rs` were unchanged from commit 9ee0a48, so it is very likely not, but a build of that commit was not run.
+
+    **Possible fixes, none tried.**
+    - Make the limit hold: redistribute the excess over the connected continental region until none is left, and fail the stage if some cannot be placed (as is done for arc crust exceeding its column).
+    - Record the volume removed by the output clamp in the budget.
+    - Add a `planet validate` invariant: |`recent_crust_thickening`| no larger than `max_crust_thickness_m`.
+
+    Clamping `recent_crust_thickening` alone would hide the symptom without fixing the history. A change to spreading changes every history, so judge it with a 5-seed A/B.

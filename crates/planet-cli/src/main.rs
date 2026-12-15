@@ -10,6 +10,7 @@ use planet_core::material::MaterialDatabase;
 use planet_core::pipeline::scalar_integral;
 use planet_core::process::ProcessRegistry;
 use planet_core::units::Unit;
+use planet_core::validate::{self, Reference};
 use planet_core::world::{GenerateOptions, World};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -110,6 +111,17 @@ enum Command {
         /// Vertical exaggeration for --relief.
         #[arg(long, default_value_t = 1.0)]
         exaggeration: f64,
+    },
+    /// Measure a saved world: terrain metrics, world-only checks and invariants.
+    /// Exits non-zero if an invariant fails.
+    Validate {
+        world: PathBuf,
+        /// Compare with a stored reference on the world's grid level (`earth`).
+        #[arg(long)]
+        reference: Option<String>,
+        /// Also write the full report as JSON.
+        #[arg(long)]
+        json: Option<PathBuf>,
     },
     /// Show geometry statistics of a grid level.
     GridStats {
@@ -397,6 +409,15 @@ fn run(cli: Cli) -> Result<()> {
             }
             println!("wrote {} and {}", out.display(), sidecar.display());
         }
+        Command::Validate {
+            world,
+            reference,
+            json,
+        } => {
+            if !validate_cmd(&world, reference.as_deref(), json.as_deref())? {
+                std::process::exit(2);
+            }
+        }
         Command::GridStats { level, radius_m } => {
             let t = Instant::now();
             let g = GeodesicGrid::new(level)?;
@@ -549,6 +570,16 @@ fn info(path: &Path) -> Result<()> {
                 format!("{} slots, {} components", comp.slots, comp.legend.len())
             }
             FieldData::Global(g) => g.summary(&f.spec.unit),
+            FieldData::Layered(l) => {
+                let cells = l.cell_count().max(1);
+                format!(
+                    "{} layers ({:.1} per cell), {} members, origins: {}",
+                    l.layer_count(),
+                    l.layer_count() as f64 / cells as f64,
+                    l.members.len(),
+                    l.origins.join(", ")
+                )
+            }
         };
         println!(
             "  {name:<20} {:<12} [{}] {summary}",
@@ -645,5 +676,173 @@ fn print_fractions(title: &str, map: &std::collections::BTreeMap<String, f64>) {
     v.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap().then(a.0.cmp(b.0)));
     for (k, f) in v {
         println!("    {k:<14} {:>7.3}%", f * 100.0);
+    }
+}
+
+/// Print the validation report; false if an invariant failed.
+fn validate_cmd(world: &Path, reference: Option<&str>, json: Option<&Path>) -> Result<bool> {
+    let w = World::open(world)?;
+    let level = w.grid.descriptor().level;
+    let reference = reference.map(|r| Reference::lookup(r, level)).transpose()?;
+    let report = validate::validate_world(&w, reference.as_ref())?;
+    if let Some(p) = json {
+        std::fs::write(p, serde_json::to_string_pretty(&report)?)
+            .with_context(|| format!("writing {}", p.display()))?;
+    }
+    let wi = &report.world;
+    println!(
+        "{} (seed {}): grid level {}, {} cells, R = {:.1} km",
+        wi.name,
+        wi.seed,
+        wi.grid_level,
+        wi.cells,
+        wi.radius_m / 1e3
+    );
+    println!("land: {}", report.land_definition);
+    if let Some(r) = &report.reference {
+        println!(
+            "reference: {} on level {} ({})",
+            r.name, r.level, r.source.dataset
+        );
+    }
+    println!();
+    let refvals: std::collections::BTreeMap<String, f64> = report
+        .reference
+        .as_ref()
+        .map(|r| r.metrics.scalars().into_iter().collect())
+        .unwrap_or_default();
+    let has_ref = report.reference.is_some();
+    if has_ref {
+        println!(
+            "{:<44} {:>12} {:>12} {:>8}",
+            "metric", "world", "reference", "ratio"
+        );
+    } else {
+        println!("{:<44} {:>12}", "metric", "world");
+    }
+    for (name, v) in report.terrain.scalars() {
+        if !has_ref {
+            println!("{name:<44} {:>12}", fmt_num(v));
+            continue;
+        }
+        match refvals.get(&name) {
+            Some(&r) => {
+                let ratio = if r != 0.0 && v * r > 0.0 {
+                    format!("{:.2}", v / r)
+                } else {
+                    String::new()
+                };
+                println!(
+                    "{name:<44} {:>12} {:>12} {ratio:>8}",
+                    fmt_num(v),
+                    fmt_num(r)
+                );
+            }
+            None => println!("{name:<44} {:>12} {:>12}", fmt_num(v), "-"),
+        }
+    }
+    println!("\nhypsometry (share of area per 500 m bin, bins above 0.2%):");
+    let rh = report
+        .reference
+        .as_ref()
+        .map(|r| &r.metrics.hypsometry_500m);
+    for (i, &x) in report.terrain.hypsometry_500m.iter().enumerate() {
+        let rv = rh.map(|h| h[i]).unwrap_or(0.0);
+        if x > 0.002 || rv > 0.002 {
+            let lo = validate::HYPSOMETRY_START_M + validate::HYPSOMETRY_WIDTH_M * i as f64;
+            match rh {
+                Some(_) => println!("  {lo:>7.0} m  {:>7.4}  {rv:>7.4}", x),
+                None => println!("  {lo:>7.0} m  {x:>7.4}"),
+            }
+        }
+    }
+    if let Some(a) = &report.ocean_crust_age {
+        println!("\nocean crust age ({}):", a.selection);
+        println!(
+            "  mean {:.1} Myr; older than 200 Myr: {:.3}",
+            a.mean_myr, a.fraction_older_than_200_myr
+        );
+        let h: Vec<String> = a.hist_20_myr.iter().map(|x| format!("{x:.3}")).collect();
+        println!("  share per 20 Myr bin (0-200): {}", h.join(" "));
+    }
+    match &report.drainage {
+        Some(d) => println!(
+            "\nriver profiles: theta = {:.3}, ks = {:.3e} m^(2 theta), r2 = {:.2}, {} cells (drainage area {:.2e} to {:.2e} m2; {} without a downhill neighbour left out)",
+            d.theta,
+            d.steepness_ks,
+            d.r2,
+            d.cells_used,
+            d.area_min_m2,
+            d.area_max_m2,
+            d.cells_without_descent
+        ),
+        None => {
+            println!("\nriver profiles: not measured (no drainage network above the threshold)")
+        }
+    }
+    if let Some(b) = &report.landscape_budget {
+        if b.active {
+            let f = |x: Option<f64>| x.map_or("-".into(), |v| format!("{v:.4e}"));
+            println!(
+                "landscape budget: eroded {} m3, land {} m3, lakes {} m3, sea {} m3, relative mismatch {}",
+                f(b.rock_eroded_m3),
+                f(b.net_land_deposit_m3),
+                f(b.net_lake_deposit_m3),
+                f(b.sediment_to_sea_m3),
+                f(b.relative_mismatch)
+            );
+            println!(
+                "  from fields: eroded {} m3, sediment {} m3, relative mismatch {}",
+                f(b.field_eroded_m3),
+                f(b.field_sediment_m3),
+                f(b.field_relative_mismatch)
+            );
+        } else {
+            println!(
+                "landscape budget: inactive ({})",
+                b.reason.as_deref().unwrap_or("no reason given")
+            );
+        }
+    }
+    if let Some(c) = &report.crust_budget {
+        println!(
+            "crust budget: rock crust {} of the silicate reservoir; elements in deficit: {}",
+            c.rock_crust_fraction_of_silicate
+                .map_or("-".into(), |v| format!("{v:.4}")),
+            if c.deficit_elements.is_empty() {
+                "none".into()
+            } else {
+                c.deficit_elements.join(", ")
+            }
+        );
+    }
+    println!("\ninvariants:");
+    for i in &report.invariants {
+        println!(
+            "  {} {}: {}",
+            if i.passed { "pass" } else { "FAIL" },
+            i.name,
+            i.detail
+        );
+    }
+    let ok = report.passed();
+    println!(
+        "\n{}",
+        if ok {
+            "all invariants passed"
+        } else {
+            "INVARIANT FAILURE"
+        }
+    );
+    Ok(ok)
+}
+
+fn fmt_num(v: f64) -> String {
+    if v != 0.0 && v.abs() < 0.01 {
+        format!("{v:.3e}")
+    } else if v.abs() >= 1000.0 {
+        format!("{v:.0}")
+    } else {
+        format!("{v:.4}")
     }
 }

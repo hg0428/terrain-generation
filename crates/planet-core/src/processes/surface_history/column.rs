@@ -150,6 +150,9 @@ impl Columns {
             })
     }
 
+    pub fn cell_count(&self) -> usize {
+        self.len.len()
+    }
     pub fn layers(&self, c: usize) -> usize {
         self.len[c] as usize
     }

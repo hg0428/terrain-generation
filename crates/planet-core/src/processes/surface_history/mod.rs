@@ -126,7 +126,7 @@ const INPUTS: [&str; 11] = [
     "crust_type",
     "crust_columns",
 ];
-const OUTPUTS: [&str; 13] = [
+const OUTPUTS: [&str; 14] = [
     "elevation_resurfaced",
     "lava_thickness",
     "lava_load_subsidence",
@@ -140,6 +140,7 @@ const OUTPUTS: [&str; 13] = [
     "craters",
     "eruptions",
     "surface_history_info",
+    "column",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1306,6 +1307,12 @@ impl Process for SurfaceHistory {
                 FieldKind::Global,
                 Unit::dimensionless(),
                 "Population, volcanism and mixing diagnostics",
+            ),
+            FieldSpec::new(
+                n("column"),
+                FieldKind::Layered,
+                Unit::meter(),
+                "Layers above the Moho, bottom first: the crust's own layers, then ejecta and lava, as volume fractions of the column's members (materials by role). Formation times are not recorded here",
             ),
         ]
     }
@@ -3424,8 +3431,43 @@ impl Process for SurfaceHistory {
             FieldData::Global(GlobalValue::Table(craters_table)),
             FieldData::Global(GlobalValue::Table(eruptions_table)),
             FieldData::Global(GlobalValue::Record(info)),
+            FieldData::Layered(column_field(&cols, &member_labels, &member_mats)),
         ])
     }
+}
+
+/// The column as a layered field, bottom first. The surface history does
+/// not keep which process formed each layer or when, so every layer's
+/// origin is `unrecorded` and its formation time is not given.
+fn column_field(
+    cols: &column::Columns,
+    labels: &[String],
+    mats: &[&crate::material::Material],
+) -> crate::field::LayeredField {
+    let members = labels
+        .iter()
+        .zip(mats)
+        .map(|(l, m)| crate::field::LayerMember {
+            label: l.clone(),
+            material: m.def.id.clone(),
+        })
+        .collect();
+    let n = cols.cell_count();
+    crate::field::LayeredField::from_cells(
+        members,
+        vec!["unrecorded".to_string()],
+        (0..n).map(|c| {
+            (0..cols.layers(c)).rev().map(move |i| {
+                let (t, f) = cols.layer_from_top(c, i);
+                crate::field::Layer {
+                    thickness: t,
+                    formed_s: None,
+                    origin: 0,
+                    fractions: f.to_vec(),
+                }
+            })
+        }),
+    )
 }
 
 /// Fenwick (binary indexed) tree over non-negative weights: O(log n)

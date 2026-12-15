@@ -321,6 +321,11 @@ reach_radii = 3.0
 te_full_m = 12000.0
 te_onset_m = 30000.0
 
+[stage.params.rename]
+column = "column_resurfaced"
+surface_material = "surface_material_resurfaced"
+surface_minerals = "surface_minerals_resurfaced"
+
 [stage.params.volcanism]
 dike_length_m = 80000.0
 emplacement = "lakes"
@@ -372,12 +377,16 @@ tio2_origin = [
     0.42,
 ]
 
+[stage.params.rename]
+surface_minerals = "surface_minerals_resurfaced"
+
 [[stage]]
 id = "landscape"
 process = "core.landscape"
 
 [stage.params]
 area_exponent = 0.5
+critical_slope = 1.27
 deep_marine_diffusivity_m2_s = 0.0000003168808781402895
 deposition_coefficient = 1.0
 deposition_iterations = 2
@@ -387,10 +396,13 @@ eustatic_amplitude_m = 0.0
 eustatic_period_s = 31557600000000.0
 hack_coefficient_m = 0.31
 hack_exponent = 0.6
+hillslope_diffusivity_m2_s = 0.00000000009506426344208685
 initial_roughness_m = 1.0
+layer_interval_s = 31557600000000.0
 marine_diffusivity_depth_m = 200.0
 marine_diffusivity_m2_s = 0.00003168808781402895
 rebound_interval_steps = 10
+surface_layer_m = 1.0
 time_step_s = 3155760000000.0
 water_density_kg_m3 = 1000.0
 wave_base_m = 130.0
