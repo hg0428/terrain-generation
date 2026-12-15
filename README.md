@@ -6,8 +6,8 @@ An experimental Rust engine that generates whole rocky planets from a seed. It p
 
 | Earth-like elevation | Airless Moon reflectance |
 | --- | --- |
-| ![Globe showing continental shelves and mountain belts](docs/images/earthlike-globe.png) | ![Globe showing bright impact rays around a crater and dark volcanic plains](docs/images/airless-moon.png) |
-| Earth-like preset, seed 31, grid level 7. [Full relief map](docs/images/earthlike-elevation.png) | Airless Moon preset, seed 42, grid level 7. Reflectance at 750 nm. |
+| ![Globe showing continental shelves and mountain belts](docs/images/earthlike-globe.png) | ![Shaded globe showing overlapping craters and dark volcanic plains on a simulated moon](docs/images/airless-moon.png) |
+| Earth-like preset, seed 31, grid level 7. [Full relief map](docs/images/earthlike-elevation.png) | Airless Moon, seed 3, grid level 8. Simulated 750 nm reflectance and shaded crater relief. |
 
 [Reproduce the images](docs/engine-guide.md#readme-captures)
 

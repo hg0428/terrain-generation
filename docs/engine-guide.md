@@ -20,13 +20,17 @@ target/debug/planet export target/showcase/earthlike --field elevation --relief 
   --colormap terrain --width 1400 --out target/showcase/earthlike-elevation.png
 ```
 
-For the Moon image, generate the airless preset and export its 750 nm reflectance field.
+The Moon image renders the saved level-8, seed-3 world from the [layered crater and surface-composition experiments](milestone2.md#6-surface-history). It combines the simulated 750 nm reflectance field with shaded elevation at 1.8× vertical exaggeration.
+
+To render a comparable view with the current snapshot, generate the same preset, seed, and grid level. The pictured world came from an earlier experiment, so regenerating it with the final source can change the surface.
 
 ```sh
-target/debug/planet generate --preset airless-moon --seed 42 --level 7 \
+target/debug/planet generate --preset airless-moon --seed 3 --level 8 \
   --out target/showcase/moon --overwrite
 target/debug/planet export target/showcase/moon --field reflectance_750nm --projection globe \
-  --lat 5 --lon -25 --colormap gray --width 1024 --out target/showcase/airless-moon.png
+  --lat -8 --lon -14 --colormap gray --range 0.005,0.295 --relief elevation \
+  --sun-azimuth 310 --sun-altitude 37 --exaggeration 1.8 \
+  --width 1400 --out target/showcase/airless-moon.png
 ```
 
 ## Quick start
