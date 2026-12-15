@@ -43,3 +43,7 @@ The [Terrain Renderer](https://github.com/hg0428/terrain-renderer) is a separate
 ## Development credits
 
 The planetary simulation work was done by **Claude Opus 5.5**.
+
+## License
+
+Original project material is available under your choice of the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE).

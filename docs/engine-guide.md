@@ -251,4 +251,3 @@ UPDATE_GOLDEN=1 cargo test -p planet-core --test world golden
 - **Some values need review before scientific use:**
   - material property values (densities, hardness, modal mineralogy) are representative textbook-level values; the rocks added in milestone 2 cite their sources;
   - the ocean-cooling diffusivity uses a heat capacity I have not verified against the GDH1 paper.
-- **No license** has been chosen yet; see [docs/approach.md](approach.md) §17.
