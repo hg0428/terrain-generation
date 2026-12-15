@@ -20,6 +20,15 @@ target/debug/planet export target/showcase/earthlike --field elevation --relief 
   --colormap terrain --width 1400 --out target/showcase/earthlike-elevation.png
 ```
 
+For the Moon image, generate the airless preset and export its 750 nm reflectance field.
+
+```sh
+target/debug/planet generate --preset airless-moon --seed 42 --level 7 \
+  --out target/showcase/moon --overwrite
+target/debug/planet export target/showcase/moon --field reflectance_750nm --projection globe \
+  --lat 5 --lon -25 --colormap gray --width 1024 --out target/showcase/airless-moon.png
+```
+
 ## Quick start
 
 Use a recent Rust toolchain. The snapshot quickstart ran on Rust 1.98. Python bindings also need [uv](https://docs.astral.sh/uv/) or any Python ≥ 3.10 with `maturin`.

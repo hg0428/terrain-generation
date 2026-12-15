@@ -4,9 +4,12 @@ An experimental Rust engine that generates whole rocky planets from a seed. It p
 
 **Unfinished and discontinued.** This repository preserves the last research snapshot.
 
-![Globe showing continental shelves and mountain belts on the generated planet](docs/images/earthlike-globe.png)
+| Earth-like elevation | Airless Moon reflectance |
+| --- | --- |
+| ![Globe showing continental shelves and mountain belts](docs/images/earthlike-globe.png) | ![Globe showing bright impact rays around a crater and dark volcanic plains](docs/images/airless-moon.png) |
+| Earth-like preset, seed 31, grid level 7. [Full relief map](docs/images/earthlike-elevation.png) | Airless Moon preset, seed 42, grid level 7. Reflectance at 750 nm. |
 
-[View the full elevation map](docs/images/earthlike-elevation.png). Both images use the Earth-like preset, seed 31, grid level 7. [Reproduce the images](docs/engine-guide.md#readme-captures)
+[Reproduce the images](docs/engine-guide.md#readme-captures)
 
 ## Quickstart
 
@@ -31,7 +34,7 @@ The world is a Zarr v3 directory. Try `planet presets` for Earth-like, Mars-like
 
 ## Verification
 
-The quickstart generated, reopened, and exported the small test world on macOS arm64 with Rust 1.98. The showcase Earth-like world passed the invariants checked by `planet validate --reference earth`. The workspace test `earth_hypsometry_reference` still fails for the default Earth-like seed because land coverage exceeds the reference range.
+The quickstart generated, reopened, and exported the small test world on macOS arm64 with Rust 1.98. The showcase Earth-like world passed the invariants checked by `planet validate --reference earth`. The Rust suite reported 185 passing, two failing, and eight ignored tests. `earth_hypsometry_reference` fails on excess land coverage for the default Earth-like seed. `coarse_equals_mean_of_fine` fails a consistency check between query footprints. All 14 Python tests passed on CPython 3.15.
 
 ## Companion renderer
 
