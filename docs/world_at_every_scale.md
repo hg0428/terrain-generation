@@ -311,7 +311,7 @@ The engine uses a 64-bit `mix64` today. The renderer froze pcg4d (32-bit words, 
 - **Decided (2026-12-13): the engine owns geometry and materials at every scale.**
   - Any geometry that game logic can collide with comes from the world function, so the engine's queries and the drawn surface never disagree.
   - The renderer adds only shading detail below the pixel footprint (micro-normals, glints, grain), derived from the engine's descriptors.
-  - **Why the renderer plan said otherwise.** Its owner-approved plan [rock-across-scales](../renderer/docs/design/rock-across-scales.md) has the renderer's structural refiner write ledges, fractures and talus into height pages, with planet-core supplying only lithology and orientation. That plan worked around the old engine, which had no detail below its grid, so the renderer could be compared against photographs in the meantime.
+  - **Why the renderer plan said otherwise.** Its owner-approved plan [rock-across-scales](https://github.com/hg0428/terrain-renderer/blob/main/docs/design/rock-across-scales.md) has the renderer's structural refiner write ledges, fractures and talus into height pages, with planet-core supplying only lithology and orientation. That plan worked around the old engine, which had no detail below its grid, so the renderer could be compared against photographs in the meantime.
   - Under this design, that structural geometry moves into the world function (§6.3, §6.7). The renderer's refiners evaluate the world function rather than inventing geometry. The renderer documents are updated by the renderer's own work, not by this document.
 
 ## 9. What carries over
